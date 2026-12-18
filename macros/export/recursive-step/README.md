@@ -1,6 +1,6 @@
 # Recursive STEP Export
 
-Version 5.6. SOLIDWORKS VBA7 (64-bit).
+Version 5.6.1. SOLIDWORKS VBA7 (64-bit).
 
 ## Run
 
@@ -38,7 +38,7 @@ Press Esc while SOLIDWORKS is foregrounded to cancel at a safe boundary. It does
 
 The folder picker, log, failure entries and completion/error message contain the support instruction to notify Kasey Groen of any macro issues. VBA compile-time or host-level crashes cannot be intercepted by macro code.
 
-V5.6 requires SOLIDWORKS runtime testing: combined dialog and fallback, Esc cancellation before/during export and publication, same-stem conflicts, existing same-date and previous-date files, archive collisions, failures and rollback. Export staging requires additional disk space until publication completes.
+V5.6.1 checks for valid calendar dates and positive, correctly padded conflict numbers before archiving. If the combined picker fails, the log records the reason. SOLIDWORKS runtime testing is still required for combined dialog and fallback, Esc cancellation before/during export and publication, same-stem conflicts, existing same-date and previous-date files, archive collisions, failures and rollback. Export staging requires additional disk space until publication completes.
 
 ## Optional drawing check (5.5)
 

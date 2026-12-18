@@ -1,4 +1,4 @@
-Attribute VB_Name = "RecursiveSTEPExportV56"
+Attribute VB_Name = "RecursiveSTEPExportV561"
 Option Explicit
 
 ' SOLIDWORKS VBA7 (64-bit). Run from a resolved/supported assembly mode.
@@ -47,6 +47,7 @@ Private declined As Long, exported As Long, failed As Long, recovered As Long
 Private toolboxSkipped As Long, promotedSkipped As Long, virtualSkipped As Long
 Private suppressedSkipped As Long, duplicateSkipped As Long, virtualExported As Long
 Private Const SUPPORT_NOTE As String = "Please notify Kasey Groen of any issues with this macro."
+Private pickerIssue As String
 Private checkDrawings As Boolean, cancelRequested As Boolean
 Private stagedCount As Long, candidateNumber As Long, conflictGroups As Long, conflictFiles As Long, archivedCount As Long
 Private drawingsChecked As Long, drawingsMissing As Long, drawingsFailed As Long, drawingsMatched As Long
@@ -57,6 +58,14 @@ Public Sub main()
     Dim docs As Variant, item As Variant, i As Long, e As Long
     Dim summary As String, stamp As String, candidate As String
     On Error GoTo Fatal
+    ' Clear prior run state even if setup fails before a destination is selected.
+    pickerIssue = "": stage = "": reportPath = "": Set report = Nothing
+    cancelRequested = False: checkDrawings = False
+    exported = 0: failed = 0: declined = 0: recovered = 0
+    toolboxSkipped = 0: promotedSkipped = 0: virtualSkipped = 0
+    suppressedSkipped = 0: duplicateSkipped = 0: virtualExported = 0
+    drawingsChecked = 0: drawingsMissing = 0: drawingsFailed = 0: drawingsMatched = 0
+    stagedCount = 0: candidateNumber = 0: conflictGroups = 0: conflictFiles = 0: archivedCount = 0
     Set app = Application.SldWorks
     Set root = app.ActiveDoc
     If root Is Nothing Then
@@ -67,25 +76,17 @@ Public Sub main()
         MsgBox "Open an assembly first." & vbCrLf & vbCrLf & SUPPORT_NOTE, vbExclamation, "STEP Export"
         Exit Sub
     End If
-    checkDrawings = False
-    cancelRequested = False
     Set fs = CreateObject("Scripting.FileSystemObject")
     folder = SelectDestination()
     If folder = "" Then Exit Sub
     ' Discard an Escape keystroke from the folder dialog.
     e = GetAsyncKeyState(vbKeyEscape)
-    stagedCount = 0: candidateNumber = 0: conflictGroups = 0: conflictFiles = 0: archivedCount = 0
     suffix = " - " & Format$(Date, "yyyymmdd") & ".STEP"
     Set seen = CreateObject("Scripting.Dictionary"): seen.CompareMode = vbTextCompare
     Set names = CreateObject("Scripting.Dictionary"): names.CompareMode = vbTextCompare
     Set queue = New Collection
     Set visibleDocs = New Collection
     Set virtualDocs = New Collection
-    exported = 0: failed = 0: declined = 0: recovered = 0
-    toolboxSkipped = 0: promotedSkipped = 0: virtualSkipped = 0
-    suppressedSkipped = 0: duplicateSkipped = 0: virtualExported = 0
-    drawingsChecked = 0: drawingsMissing = 0: drawingsFailed = 0: drawingsMatched = 0
-    stage = "": reportPath = "": Set report = Nothing
     partsStage = "": assembliesStage = "": weldmentsStage = ""
     stamp = Format$(Now, "yyyymmdd_hhnnss")
     candidate = fs.BuildPath(folder, "STEP Export Log - " & stamp & ".txt")
@@ -94,10 +95,11 @@ Public Sub main()
         candidate = fs.BuildPath(folder, "STEP Export Log - " & stamp & "_" & i & ".txt")
         i = i + 1
     Loop
+    Set report = fs.CreateTextFile(candidate, False, True)
     reportPath = candidate
-    Set report = fs.CreateTextFile(reportPath, False, True)
-    LogLine "START", "Version 5.6 | " & root.GetTitle & " | destination=" & folder
+    LogLine "START", "Version 5.6.1 | " & root.GetTitle & " | destination=" & folder
     LogLine "SUPPORT", SUPPORT_NOTE
+    If Len(pickerIssue) > 0 Then LogLine "FOLDER PICKER FALLBACK", pickerIssue
     LogLine "OPTIONS", "Check drawings for weld symbols=" & CStr(checkDrawings)
     partsFolder = fs.BuildPath(folder, "Parts")
     assembliesFolder = fs.BuildPath(folder, "Assemblies")
@@ -189,9 +191,9 @@ Finish:
     If Not report Is Nothing Then report.Close
     Set report = Nothing
     Set queue = Nothing: Set visibleDocs = Nothing: Set virtualDocs = Nothing
-    If Len(fatalMessage) > 0 Then summary = summary & vbCrLf & fatalMessage
-    If Len(reportPath) > 0 Then summary = summary & vbCrLf & vbCrLf & "Log: " & reportPath
-    MsgBox summary, IIf(failed > 0 Or drawingsFailed > 0 Or conflictGroups > 0 Or cancelRequested, vbExclamation, vbInformation), "STEP Export V5.6"
+    If Len(fatalMessage) > 0 Then summary = Left$(fatalMessage, 240) & vbCrLf & SUPPORT_NOTE & vbCrLf & summary
+    If Len(reportPath) > 0 Then summary = "Log: " & reportPath & vbCrLf & vbCrLf & summary
+    MsgBox summary, IIf(failed > 0 Or drawingsFailed > 0 Or conflictGroups > 0 Or cancelRequested, vbExclamation, vbInformation), "STEP Export V5.6.1"
 End Sub
 
 Private Function PromptDrawingCheck(ByRef enabled As Boolean) As Boolean
@@ -399,7 +401,7 @@ Private Sub ExportWithRetry(ByVal doc As SldWorks.ModelDoc2, ByVal isV As Boolea
     Dim target As String, tempFile As String, detail As String, cfg As String
     Dim outputFolder As String, stagingFolder As String, weldmentReason As String
     Dim attempt As Long, reason As String, stem As String, workDir As String
-    Dim group As Collection, entry As Object
+    Dim exportGroup As Collection, entry As Object
     On Error GoTo FailedSetup
     If CancelPending() Then Exit Sub
     detail = doc.GetPathName
@@ -430,10 +432,10 @@ Private Sub ExportWithRetry(ByVal doc As SldWorks.ModelDoc2, ByVal isV As Boolea
     target = fs.BuildPath(outputFolder, stem & suffix)
     ' Register every candidate before staging; all matching source models share a group.
     If names.Exists(target) Then
-        Set group = names(target)
+        Set exportGroup = names(target)
     Else
-        Set group = New Collection
-        names.Add target, group
+        Set exportGroup = New Collection
+        names.Add target, exportGroup
     End If
     Set entry = CreateObject("Scripting.Dictionary")
     entry.Add "detail", detail
@@ -445,7 +447,7 @@ Private Sub ExportWithRetry(ByVal doc As SldWorks.ModelDoc2, ByVal isV As Boolea
     entry.Add "attempt", 0
     entry.Add "temp", ""
     entry.Add "workdir", ""
-    group.Add entry
+    exportGroup.Add entry
     candidateNumber = candidateNumber + 1
     workDir = fs.BuildPath(stagingFolder, Format$(candidateNumber, "0000"))
     fs.CreateFolder workDir
@@ -464,6 +466,10 @@ Private Sub ExportWithRetry(ByVal doc As SldWorks.ModelDoc2, ByVal isV As Boolea
             entry("attempt") = attempt
             stagedCount = stagedCount + 1
             LogLine "STAGED", tempFile & " | source=" & detail & " | attempt=" & attempt
+            Exit Sub
+        End If
+        If cancelRequested And Len(reason) = 0 Then
+            RemoveEmptyStageFolder workDir
             Exit Sub
         End If
         LogLine "ATTEMPT FAILED", detail & " | " & reason
@@ -681,6 +687,7 @@ Private Function ExportAttempt(ByVal doc As SldWorks.ModelDoc2, ByVal cfg As Str
     phase = "Verify captured configuration"
     active.ClearSelection2 True
     VerifyExportConfiguration doc, cfg
+    If CancelPending() Then Exit Function
     phase = "STEP SaveAs"
     clicked = 0
     beforeDeclined = declined
@@ -768,15 +775,16 @@ CheckFailed:
 End Function
 
 Private Sub PublishPending()
-    Dim key As Variant, group As Collection, entry As Object, i As Long
+    Dim key As Variant, exportGroup As Collection, entry As Object, i As Long
     ' Finalize all names before touching existing exports.
     For Each key In names.Keys
-        Set group = names(key)
-        If group.Count > 1 Then
+        If CancelPending() Then Exit Sub
+        Set exportGroup = names(key)
+        If exportGroup.Count > 1 Then
             conflictGroups = conflictGroups + 1
-            conflictFiles = conflictFiles + group.Count
-            For i = 1 To group.Count
-                Set entry = group(i)
+            conflictFiles = conflictFiles + exportGroup.Count
+            For i = 1 To exportGroup.Count
+                Set entry = exportGroup(i)
                 entry("target") = fs.BuildPath(entry("folder"), fs.GetBaseName(CStr(key)) & " - conflict " & Format$(i, "00") & ".STEP")
                 LogLine "CONFLICT", entry("detail") & " | assigned=" & entry("target")
             Next i
@@ -784,12 +792,12 @@ Private Sub PublishPending()
     Next key
     For Each key In names.Keys
         If CancelPending() Then Exit For
-        Set group = names(key)
-        PublishGroup group
+        Set exportGroup = names(key)
+        PublishGroup exportGroup
     Next key
 End Sub
 
-Private Sub PublishGroup(ByVal group As Collection)
+Private Sub PublishGroup(ByVal exportGroup As Collection)
     Dim entry As Object, member As Variant, item As Variant, prior As Collection
     Dim oldMoves As Collection, newMoves As Collection, pair As Object
     Dim first As Object, source As String, dest As String, archive As String
@@ -797,22 +805,22 @@ Private Sub PublishGroup(ByVal group As Collection)
     On Error GoTo Rollback
     Set oldMoves = New Collection
     Set newMoves = New Collection
-    Set first = group(1)
+    Set first = exportGroup(1)
     allReady = True
-    For Each member In group
+    For Each member In exportGroup
         Set entry = member
         If Not CBool(entry("ready")) Then allReady = False
     Next member
     If Not allReady Then
         ' Do not replace an ambiguous prior export if any colliding source failed.
-        For Each member In group
+        For Each member In exportGroup
             Set entry = member
             If CBool(entry("ready")) Then RecordFailure "Publish withheld; another source in group failed | " & entry("detail") & " | verified staging=" & entry("temp")
         Next member
         Exit Sub
     End If
     ' Verify every staged replacement again before making any archive changes.
-    For Each member In group
+    For Each member In exportGroup
         Set entry = member
         check = StepCheck(CStr(entry("temp")))
         If check <> "OK" Then Err.Raise 5, , "Staged verification failed: " & entry("temp") & " | " & check
@@ -834,7 +842,7 @@ Private Sub PublishGroup(ByVal group As Collection)
             LogLine "ARCHIVE", source & " -> " & dest
         Next item
     End If
-    For Each member In group
+    For Each member In exportGroup
         Set entry = member
         source = CStr(entry("temp"))
         dest = CStr(entry("target"))
@@ -852,7 +860,7 @@ Private Sub PublishGroup(ByVal group As Collection)
     ' Transaction complete: all new files installed and verified.
     On Error Resume Next
     archivedCount = archivedCount + oldMoves.Count
-    For Each member In group
+    For Each member In exportGroup
         Set entry = member
         exported = exported + 1
         If CBool(entry("virtual")) Then virtualExported = virtualExported + 1
@@ -885,30 +893,30 @@ Rollback:
             End If
         Next i
     End If
-    For Each member In group
+    For Each member In exportGroup
         Set entry = member
         If CBool(entry("ready")) Then RecordFailure reason & " | " & entry("detail") & " | stage=" & entry("temp")
     Next member
 End Sub
 
 Private Function PriorExports(ByVal outputFolder As String, ByVal stem As String) As Collection
-    Dim file As Object, found As Collection
+    Dim stepItem As Object, found As Collection
     Set found = New Collection
-    For Each file In fs.GetFolder(outputFolder).Files
-        If IsPriorExport(CStr(file.Name), stem) Then found.Add CStr(file.Path)
-    Next file
+    For Each stepItem In fs.GetFolder(outputFolder).Files
+        If IsPriorExport(CStr(stepItem.Name), stem) Then found.Add CStr(stepItem.Path)
+    Next stepItem
     Set PriorExports = found
 End Function
 
 Private Function IsPriorExport(ByVal fileName As String, ByVal stem As String) As Boolean
-    Dim base As String, rest As String, prefix As String, sequence As String
+    Dim fileStem As String, rest As String, prefix As String, sequence As String
     If StrComp(fs.GetExtensionName(fileName), "STEP", vbTextCompare) <> 0 Then Exit Function
-    base = fs.GetBaseName(fileName)
+    fileStem = fs.GetBaseName(fileName)
     prefix = stem & " - "
-    If StrComp(Left$(base, Len(prefix)), prefix, vbTextCompare) <> 0 Then Exit Function
-    rest = Mid$(base, Len(prefix) + 1)
+    If StrComp(Left$(fileStem, Len(prefix)), prefix, vbTextCompare) <> 0 Then Exit Function
+    rest = Mid$(fileStem, Len(prefix) + 1)
     If Len(rest) < 8 Then Exit Function
-    If Not (Left$(rest, 8) Like "########") Then Exit Function
+    If Not IsExportDate(Left$(rest, 8)) Then Exit Function
     If Len(rest) = 8 Then
         IsPriorExport = True
         Exit Function
@@ -916,17 +924,31 @@ Private Function IsPriorExport(ByVal fileName As String, ByVal stem As String) A
     If StrComp(Mid$(rest, 9, 12), " - conflict ", vbTextCompare) <> 0 Then Exit Function
     sequence = Mid$(rest, 21)
     If Len(sequence) < 2 Then Exit Function
-    IsPriorExport = (sequence Like String$(Len(sequence), "#"))
+    If Not (sequence Like String$(Len(sequence), "#")) Then Exit Function
+    If Len(sequence) > 2 And Left$(sequence, 1) = "0" Then Exit Function
+    IsPriorExport = (sequence <> "00")
+End Function
+
+Private Function IsExportDate(ByVal stamp As String) As Boolean
+    Dim stampDate As Date
+    On Error GoTo InvalidDate
+    If Not (stamp Like "########") Then Exit Function
+    stampDate = DateSerial(CInt(Left$(stamp, 4)), CInt(Mid$(stamp, 5, 2)), CInt(Right$(stamp, 2)))
+    ' DateSerial normalizes out-of-range months and days. Require an exact round trip.
+    IsExportDate = (Format$(stampDate, "yyyymmdd") = stamp)
+    Exit Function
+InvalidDate:
+    IsExportDate = False
 End Function
 
 Private Function UniqueArchivePath(ByVal archive As String, ByVal source As String) As String
-    Dim base As String, ext As String, candidate As String, i As Long
-    base = fs.GetBaseName(source)
+    Dim fileStem As String, ext As String, candidate As String, i As Long
+    fileStem = fs.GetBaseName(source)
     ext = "." & fs.GetExtensionName(source)
-    candidate = fs.BuildPath(archive, base & " - OLD" & ext)
+    candidate = fs.BuildPath(archive, fileStem & " - OLD" & ext)
     i = 1
     Do While fs.FileExists(candidate) Or fs.FolderExists(candidate)
-        candidate = fs.BuildPath(archive, base & " - " & Format$(i, "00") & " - OLD" & ext)
+        candidate = fs.BuildPath(archive, fileStem & " - " & Format$(i, "00") & " - OLD" & ext)
         i = i + 1
     Loop
     UniqueArchivePath = candidate
@@ -1061,7 +1083,7 @@ End Function
 
 Private Function NativeFolderPicker(ByRef handled As Boolean) As String
     Dim clsid As NativeGUID, iid As NativeGUID, customIID As NativeGUID
-    Dim dialog As LongPtr, custom As LongPtr, shellItem As LongPtr, pathPtr As LongPtr
+    Dim dialog As LongPtr, customDialog As LongPtr, shellItem As LongPtr, pathPtr As LongPtr
     Dim options As Long, checked As Long, hr As Long, n As Long
     Dim title As String, labelText As String, explanation As String, cancellation As String, path As String, support As String
     On Error GoTo Failed
@@ -1079,23 +1101,23 @@ Private Function NativeFolderPicker(ByRef handled As Boolean) As String
     RequireHR VTableCall(dialog, 9, CLng(options)), "SetOptions"
     title = "Select STEP export destination"
     RequireHR VTableCall(dialog, 17, CLngPtr(StrPtr(title))), "SetTitle"
-    RequireHR VTableCall(dialog, 0, CLngPtr(VarPtr(customIID)), CLngPtr(VarPtr(custom))), "QueryInterface IFileDialogCustomize"
-    If custom = 0 Then Err.Raise 5, , "Folder dialog customization unavailable."
+    RequireHR VTableCall(dialog, 0, CLngPtr(VarPtr(customIID)), CLngPtr(VarPtr(customDialog))), "QueryInterface IFileDialogCustomize"
+    If customDialog = 0 Then Err.Raise 5, , "Folder dialog customization unavailable."
     labelText = "Check drawings for weld symbols"
     explanation = "Significantly increases export time but improves weldment classification accuracy, particularly for older designs."
     cancellation = "Press Esc during export to stop at a safe point."
     support = SUPPORT_NOTE
-    RequireHR VTableCall(custom, 8, CLng(1001), CLngPtr(StrPtr(labelText)), CLng(0)), "AddCheckButton"
-    RequireHR VTableCall(custom, 11, CLng(1002), CLngPtr(StrPtr(explanation))), "AddText"
-    RequireHR VTableCall(custom, 11, CLng(1003), CLngPtr(StrPtr(cancellation))), "AddText"
-    RequireHR VTableCall(custom, 11, CLng(1004), CLngPtr(StrPtr(support))), "Add support text"
+    RequireHR VTableCall(customDialog, 8, CLng(1001), CLngPtr(StrPtr(labelText)), CLng(0)), "AddCheckButton"
+    RequireHR VTableCall(customDialog, 11, CLng(1002), CLngPtr(StrPtr(explanation))), "AddText"
+    RequireHR VTableCall(customDialog, 11, CLng(1003), CLngPtr(StrPtr(cancellation))), "AddText"
+    RequireHR VTableCall(customDialog, 11, CLng(1004), CLngPtr(StrPtr(support))), "Add support text"
     hr = VTableCall(dialog, 3, CLngPtr(GetActiveWindow()))
     If hr = &H800704C7 Then
         handled = True
         GoTo Cleanup
     End If
     RequireHR hr, "Show folder dialog"
-    RequireHR VTableCall(custom, 17, CLng(1001), CLngPtr(VarPtr(checked))), "GetCheckButtonState"
+    RequireHR VTableCall(customDialog, 17, CLng(1001), CLngPtr(VarPtr(checked))), "GetCheckButtonState"
     RequireHR VTableCall(dialog, 20, CLngPtr(VarPtr(shellItem))), "GetResult"
     If shellItem = 0 Then Err.Raise 5, , "No folder selected."
     ' IShellItem::GetDisplayName(SIGDN_FILESYSPATH).
@@ -1111,14 +1133,15 @@ Private Function NativeFolderPicker(ByRef handled As Boolean) As String
     handled = True
     GoTo Cleanup
 Failed:
-    Debug.Print "Modern folder dialog unavailable: " & Err.Number & " | " & Err.Description
+    pickerIssue = CStr(Err.Number) & " | " & Err.Description
+    Debug.Print "Modern folder dialog unavailable: " & pickerIssue & " | " & SUPPORT_NOTE
     checkDrawings = False
     handled = False
 Cleanup:
     On Error Resume Next
     If pathPtr <> 0 Then CoTaskMemFree pathPtr
     If shellItem <> 0 Then Call VTableCall(shellItem, 2)
-    If custom <> 0 Then Call VTableCall(custom, 2)
+    If customDialog <> 0 Then Call VTableCall(customDialog, 2)
     If dialog <> 0 Then Call VTableCall(dialog, 2)
 End Function
 
@@ -1129,7 +1152,12 @@ End Sub
 Private Function VTableCall(ByVal instance As LongPtr, ByVal slot As Long, ParamArray arguments() As Variant) As Long
     Dim types() As Integer, pointers() As LongPtr, values() As Variant, result As Variant
     Dim n As Long, i As Long, hr As Long, typePtr As LongPtr, argPtr As LongPtr
-    n = UBound(arguments) + 1
+    If instance = 0 Then Err.Raise 5, , "Missing Windows dialog interface."
+    If slot = 2 Then
+        n = 0   ' IUnknown::Release takes no arguments.
+    Else
+        n = UBound(arguments) + 1
+    End If
     If n > 0 Then
         ReDim types(0 To n - 1)
         ReDim pointers(0 To n - 1)
