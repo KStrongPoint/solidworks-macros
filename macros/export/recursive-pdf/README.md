@@ -1,6 +1,6 @@
 # Recursive PDF and DXF Export
 
-Test release 0.2.4-beta (2026-12-18). SOLIDWORKS VBA7 (64-bit).
+Test release 0.2.5-beta (2026-12-18). SOLIDWORKS VBA7 (64-bit).
 
 ## Run
 
