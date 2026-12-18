@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1-beta (2026-12-18)
+
+- Preflight checks every already-open drawing in the export queue, including views on inactive sheets.
+- Stop before the export loop when any open drawing needs irreversible quality conversion or cannot be verified. List the drawings to close and log full paths and reasons.
+- Preserve the existing noninteractive export loop, safe cancellation, per-output failure logging and final summary.
+- SOLIDWORKS compilation and runtime testing pending.
+
 ## 0.2.0-beta (2026-12-18)
 
 - Fix the 0.1.1-beta all-sheet PDF failure by using the documented SaveAs all-sheet default, without SetSheets.
