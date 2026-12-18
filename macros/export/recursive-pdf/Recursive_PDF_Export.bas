@@ -1,14 +1,13 @@
-Attribute VB_Name = "RecursivePDFExportV011"
+Attribute VB_Name = "RecursivePDFDXFExportV020"
 Option Explicit
 
-' SOLIDWORKS VBA7 (64-bit) | 0.1.1-beta
-' Export only PDFs; never save native CAD documents or modify STEP files.
+' SOLIDWORKS VBA7 (64-bit) | 0.2.0-beta
+' Export PDF and DXF; never save native CAD documents or modify STEP files.
 Private Declare PtrSafe Function GetForegroundWindow Lib "user32.dll" () As LongPtr
 Private Declare PtrSafe Function GetAsyncKeyState Lib "user32.dll" (ByVal key As Long) As Integer
 Private Declare PtrSafe Function GetWindowThreadProcessId Lib "user32" (ByVal hwnd As LongPtr, ByRef pid As Long) As Long
 Private Declare PtrSafe Function GetCurrentProcessId Lib "kernel32" () As Long
 
-Private Declare PtrSafe Function TaskDialogIndirect Lib "comctl32.dll" (ByRef config As Byte, ByRef button As Long, ByRef radio As Long, ByRef checked As Long) As Long
 Private Declare PtrSafe Function GetActiveWindow Lib "user32" () As LongPtr
 Private Declare PtrSafe Sub CopyMemory Lib "kernel32" Alias "RtlMoveMemory" (ByRef dest As Any, ByRef source As Any, ByVal bytes As LongPtr)
 
@@ -30,8 +29,8 @@ Private app As SldWorks.SldWorks
 Private fs As Object, seenModels As Object, seenDrawings As Object, report As Object
 Private queue As Collection
 Private destination As String, stage As String, reportPath As String, stamp As String
-Private checkDrawings As Boolean, cancelRequested As Boolean
-Private exported As Long, failed As Long, missing As Long, duplicates As Long
+Private cancelRequested As Boolean
+Private exported As Long, dxfExported As Long, failed As Long, missing As Long, duplicates As Long
 Private suppressed As Long, virtualSkipped As Long, warnings As Long, collisions As Long
 
 Public Sub main()
@@ -41,19 +40,19 @@ Public Sub main()
     Dim summary As String, detail As String, p As String
     On Error GoTo Fatal
     Set report = Nothing: stage = "": reportPath = ""
-    exported = 0: failed = 0: missing = 0: duplicates = 0
+    exported = 0: dxfExported = 0: failed = 0: missing = 0: duplicates = 0
     suppressed = 0: virtualSkipped = 0: warnings = 0: collisions = 0
-    cancelRequested = False: checkDrawings = False
+    cancelRequested = False
     Set app = Application.SldWorks
     Set root = app.ActiveDoc
     If root Is Nothing Then GoTo NeedAssembly
     If root.GetType <> swDocASSEMBLY Then GoTo NeedAssembly
     If root.IsOpenedViewOnly Then
-        MsgBox "Open the assembly in normal editing mode (not Large Design Review).", vbExclamation, "Recursive PDF Export"
+        MsgBox "Open the assembly in normal editing mode (not Large Design Review).", vbExclamation, "Recursive PDF and DXF Export"
         Exit Sub
     End If
     If Len(root.GetPathName) = 0 Then
-        MsgBox "Save the top-level assembly before running the macro.", vbExclamation, "Recursive PDF Export"
+        MsgBox "Save the top-level assembly before running the macro.", vbExclamation, "Recursive PDF and DXF Export"
         Exit Sub
     End If
     Set fs = CreateObject("Scripting.FileSystemObject")
@@ -62,12 +61,12 @@ Public Sub main()
     If Len(destination) = 0 Then Exit Sub
     e = GetAsyncKeyState(vbKeyEscape)
     stamp = Format$(Date, "yyyymmdd")
-    p = fs.BuildPath(destination, "PDF Export Log - " & Format$(Now, "yyyymmdd_hhnnss") & ".txt")
+    p = fs.BuildPath(destination, "PDF and DXF Export Log - " & Format$(Now, "yyyymmdd_hhnnss") & ".txt")
     reportPath = AvailablePath(p)
     Set report = fs.CreateTextFile(reportPath, False, True)
-    LogLine "START", "Version 0.1.1-beta | " & root.GetPathName & " | destination=" & destination
+    LogLine "START", "Version 0.2.0-beta | " & root.GetPathName & " | destination=" & destination
     If Len(pickerIssue) > 0 Then LogLine "FOLDER PICKER FALLBACK", pickerIssue
-    LogLine "OPTIONS", "Check drawings for weld symbols=" & CStr(checkDrawings)
+    LogLine "OPTIONS", "Weld symbols=always | High Quality views | PDF=all sheets | DXF=one file per sheet"
     LogLine "SUPPORT", SUPPORT_NOTE
 
     Set assembly = root
@@ -89,7 +88,7 @@ Public Sub main()
         If Not fs.FolderExists(p) Then fs.CreateFolder p
     Next
     If queue.Count > 0 Then
-        stage = fs.BuildPath(destination, "PDF_TEMP_" & fs.GetTempName)
+        stage = fs.BuildPath(destination, "DRAWING_TEMP_" & fs.GetTempName)
         fs.CreateFolder stage
         For Each item In queue
             If CancelPending() Then Exit For
@@ -98,7 +97,7 @@ Public Sub main()
     End If
     GoTo Finish
 NeedAssembly:
-    MsgBox "Open an assembly first.", vbExclamation, "Recursive PDF Export"
+    MsgBox "Open an assembly first.", vbExclamation, "Recursive PDF and DXF Export"
     Exit Sub
 Fatal:
     detail = "VBA " & Err.Number & ": " & Err.Description
@@ -121,19 +120,20 @@ Finish:
         End If
     End If
     summary = "Verified PDFs: " & exported & vbCrLf & _
+        "Verified DXFs: " & dxfExported & vbCrLf & _
         "Missing drawings: " & missing & vbCrLf & _
         "Failures: " & failed & vbCrLf & "Warnings: " & warnings & vbCrLf & _
         "Duplicate occurrences/drawings: " & duplicates & vbCrLf & _
         "Suppressed occurrences: " & suppressed & vbCrLf & _
         "Virtual/unsaved occurrences: " & virtualSkipped & vbCrLf & _
-        "Renamed to preserve prior PDFs: " & collisions
-    If cancelRequested Then summary = "CANCELLED - previously published PDFs retained." & vbCrLf & summary
+        "Renamed to preserve prior exports: " & collisions
+    If cancelRequested Then summary = "CANCELLED - previously published files retained." & vbCrLf & summary
     If Len(detail) > 0 Then summary = summary & vbCrLf & detail
     LogLine "SUMMARY", Replace(summary, vbCrLf, " | ")
     If Not report Is Nothing Then report.Close
     Set report = Nothing
     If Len(reportPath) > 0 Then summary = summary & vbCrLf & vbCrLf & "Log: " & reportPath
-    MsgBox summary & vbCrLf & vbCrLf & SUPPORT_NOTE, vbInformation, "Recursive PDF Export"
+    MsgBox summary & vbCrLf & vbCrLf & SUPPORT_NOTE, vbInformation, "Recursive PDF and DXF Export"
 End Sub
 
 Private Sub CollectChildren(ByVal parent As SldWorks.Component2)
@@ -218,10 +218,11 @@ End Sub
 
 Private Sub ExportDrawing(ByVal drawingPath As String, ByVal category As String, ByVal reason As String)
     Dim doc As SldWorks.ModelDoc2, active As SldWorks.ModelDoc2, drawing As SldWorks.DrawingDoc
-    Dim pdf As SldWorks.ExportPdfData, sheetNames As Variant
-    Dim openedHere As Boolean, title As String, e As Long, w As Long, ok As Boolean
-    Dim target As String, outputStem As String, temp As String, outputFolder As String
-    Dim n As Long, detail As String
+    Dim sheetNames As Variant, originalSheet As String, currentSheet As SldWorks.Sheet
+    Dim i As Long, outputStem As String, outputFolder As String, sheetStem As String
+    Dim previousMulti As Long, previousNoMap As Boolean, preferencesCaptured As Boolean
+    Dim foundWeld As Boolean, detail As String
+    Dim openedHere As Boolean, title As String, e As Long, w As Long
     On Error GoTo BadDrawing
     Set doc = app.GetOpenDocumentByName(drawingPath)
     If doc Is Nothing Then
@@ -241,63 +242,66 @@ Private Sub ExportDrawing(ByVal drawingPath As String, ByVal category As String,
     If StrComp(doc.GetPathName, drawingPath, vbTextCompare) <> 0 Then Err.Raise 5, , "Drawing path does not match."
     If doc.IsOpenedViewOnly Then Err.Raise 5, , "Drawing is open in view-only mode."
     Set drawing = doc
-    If category = "Assemblies" And checkDrawings Then
-        If DrawingHasWeldSymbol(drawing) Then
-            category = "Weldments"
-            reason = "Native weld symbol found"
-        End If
-    End If
-    LogLine "CLASSIFY", drawingPath & " | " & category & " | " & reason
     e = 0
     Set active = app.ActivateDoc3(fs.GetFileName(drawingPath), False, swDontRebuildActiveDoc, e)
     If active Is Nothing Then Err.Raise 5, , "Unable to activate drawing."
     If StrComp(active.GetPathName, drawingPath, vbTextCompare) <> 0 Then Err.Raise 5, , "Wrong drawing activated."
     If CancelPending() Then GoTo Cleanup
-    Set pdf = app.GetExportFileData(swExportPdfData)
-    If pdf Is Nothing Then Err.Raise 5, , "Unable to create PDF export settings."
     sheetNames = drawing.GetSheetNames
     If Not IsArray(sheetNames) Then Err.Raise 5, , "Unable to enumerate drawing sheets."
-    If Not pdf.SetSheets(swExportData_ExportAllSheets, sheetNames) Then Err.Raise 5, , "Unable to select all drawing sheets."
-    pdf.ViewPdfAfterSaving = False
+    Set currentSheet = drawing.GetCurrentSheet
+    If currentSheet Is Nothing Then Err.Raise 5, , "No active drawing sheet."
+    originalSheet = currentSheet.GetName
+
+    foundWeld = DrawingHasWeldSymbol(drawing)
+    If foundWeld And category = "Assemblies" Then
+        category = "Weldments"
+        reason = "Native weld symbol found"
+    End If
+    LogLine "CLASSIFY", drawingPath & " | " & category & " | weld symbol=" & CStr(foundWeld) & " | " & reason
+    EnsureHighQuality drawing, sheetNames, openedHere, drawingPath
+    If CancelPending() Then GoTo Cleanup
     outputFolder = fs.BuildPath(destination, category)
-    outputStem = fs.GetBaseName(drawingPath) & " - " & stamp
-    target = fs.BuildPath(outputFolder, outputStem & ".PDF")
-    n = 0
-    Do While fs.FileExists(target) Or fs.FolderExists(target)
-        n = n + 1
-        target = fs.BuildPath(outputFolder, outputStem & " - conflict " & Format$(n, "00") & ".PDF")
-    Loop
-    If n > 0 Then
-        collisions = collisions + 1
-        LogLine "NAME CONFLICT", drawingPath & " | " & target
-    End If
-    temp = fs.BuildPath(stage, fs.GetTempName & ".PDF")
-    e = 0: w = 0
-    ok = doc.Extension.SaveAs(temp, swSaveAsCurrentVersion, swSaveAsOptions_Silent, pdf, e, w)
-    LogLine "SAVE", drawingPath & " | return=" & CStr(ok) & " | error=" & e & " | warning=" & w
-    If Not ok Or e <> 0 Then Err.Raise 5, , "SOLIDWORKS PDF export failed."
-    If w <> 0 Then
-        warnings = warnings + 1
-        LogLine "SAVE WARNING", drawingPath & " | code=" & w
-    End If
-    If Not ValidPDF(temp) Then Err.Raise 5, , "PDF failed basic structure validation."
-    If CancelPending() Then
-        LogLine "CANCELLED STAGED", temp
-        GoTo Cleanup
-    End If
-    ' MoveFile refuses an existing target. Never overwrite or archive an existing output.
-    fs.MoveFile temp, target
-    exported = exported + 1
-    LogLine "PUBLISHED", target & " | source=" & drawingPath & " | bytes=" & fs.GetFile(target).Size
+    outputStem = fs.GetBaseName(drawingPath)
+    ' ExportData = Nothing exports every sheet, per SOLIDWORKS SaveAs documentation.
+    ExportOutput doc, drawingPath, outputFolder, outputStem, "PDF", "all sheets"
+    If CancelPending() Then GoTo Cleanup
+
+    ' Control only the global settings required for single-sheet DXF output.
+    previousMulti = app.GetUserPreferenceIntegerValue(swDxfMultiSheetOption)
+    previousNoMap = app.GetUserPreferenceToggle(swDXFDontShowMap)
+    preferencesCaptured = True
+    If Not app.SetUserPreferenceIntegerValue(swDxfMultiSheetOption, swDxfActiveSheetOnly) Then Err.Raise 5, , "Cannot set active-sheet-only DXF preference."
+    If app.GetUserPreferenceIntegerValue(swDxfMultiSheetOption) <> swDxfActiveSheetOnly Then Err.Raise 5, , "DXF sheet setting did not apply."
+    app.SetUserPreferenceToggle swDXFDontShowMap, True
+    If Not app.GetUserPreferenceToggle(swDXFDontShowMap) Then Err.Raise 5, , "DXF mapping dialog setting did not apply."
+    For i = LBound(sheetNames) To UBound(sheetNames)
+        If CancelPending() Then Exit For
+        sheetStem = outputStem
+        If UBound(sheetNames) > LBound(sheetNames) Then
+            sheetStem = outputStem & " - Sheet " & Format$(i - LBound(sheetNames) + 1, "00")
+        End If
+        ExportDxfSheet drawing, doc, drawingPath, outputFolder, sheetStem, CStr(sheetNames(i))
+    Next i
     GoTo Cleanup
 BadDrawing:
     detail = "VBA " & Err.Number & ": " & Err.Description
     failed = failed + 1
     On Error Resume Next
-    LogLine "EXPORT FAILED", drawingPath & " | " & detail & " | staging=" & temp
+    LogLine "EXPORT FAILED", drawingPath & " | " & detail
     On Error GoTo 0
 Cleanup:
-    Set pdf = Nothing: Set drawing = Nothing: Set active = Nothing
+    If preferencesCaptured Then RestoreDxfPreferences previousMulti, previousNoMap
+    If Not openedHere And Len(originalSheet) > 0 Then
+        On Error Resume Next
+        Err.Clear
+        If Not drawing.ActivateSheet(originalSheet) Or Err.Number <> 0 Then
+            warnings = warnings + 1
+            LogLine "RESTORE WARNING", drawingPath & " | original sheet=" & originalSheet
+        End If
+        On Error GoTo 0
+    End If
+    Set currentSheet = Nothing: Set drawing = Nothing: Set active = Nothing
     If openedHere And Len(title) > 0 Then
         On Error Resume Next
         Err.Clear
@@ -310,6 +314,152 @@ Cleanup:
     End If
     Set doc = Nothing
 End Sub
+
+Private Sub EnsureHighQuality(ByVal drawing As SldWorks.DrawingDoc, _
+    ByVal sheetNames As Variant, ByVal openedHere As Boolean, ByVal drawingPath As String)
+    Dim i As Long, view As SldWorks.View, converted As Long, count As Long
+    Dim mode As Long, edges As Boolean
+    For i = LBound(sheetNames) To UBound(sheetNames)
+        If CancelPending() Then Exit Sub
+        If Not drawing.ActivateSheet(CStr(sheetNames(i))) Then Err.Raise 5, , "Cannot activate sheet for quality check."
+        Set view = drawing.GetFirstView
+        If view Is Nothing Then Err.Raise 5, , "Cannot read sheet view."
+        Set view = view.GetNextView
+        Do While Not view Is Nothing
+            If CancelPending() Then Exit Sub
+            count = count + 1
+            If IsDraftView(view) Then
+                ' Precision conversion cannot be undone in memory. Protect user-owned open drawings.
+                If Not openedHere Then Err.Raise 5, , "Open drawing has draft-quality views. Close it and rerun to protect unsaved changes."
+                mode = view.GetDisplayMode2
+                edges = view.GetDisplayEdgesInShadedMode
+                Select Case mode
+                    Case swFACETED_WIREFRAME: mode = swWIREFRAME
+                    Case swFACETED_HIDDEN_GREYED: mode = swHIDDEN_GREYED
+                    Case swFACETED_HIDDEN: mode = swHIDDEN
+                    Case swSHADED_EDGES: mode = swSHADED: edges = True
+                End Select
+                If Not view.SetDisplayMode3(False, mode, False, edges) Then Err.Raise 5, , "Cannot set High Quality: " & view.Name
+                If IsDraftView(view) Then Err.Raise 5, , "View remains draft quality: " & view.Name
+                converted = converted + 1
+            End If
+            Set view = view.GetNextView
+        Loop
+    Next i
+    LogLine "HIGH QUALITY", drawingPath & " | views=" & count & " | converted=" & converted
+End Sub
+
+Private Function IsDraftView(ByVal view As SldWorks.View) As Boolean
+    Select Case view.GetDisplayMode2
+        Case swFACETED_WIREFRAME, swFACETED_HIDDEN_GREYED, swFACETED_HIDDEN
+            IsDraftView = True
+        Case Else
+            IsDraftView = view.GetFacettedHlrDisplay
+    End Select
+End Function
+
+Private Sub ExportDxfSheet(ByVal drawing As SldWorks.DrawingDoc, ByVal doc As SldWorks.ModelDoc2, _
+    ByVal drawingPath As String, ByVal outputFolder As String, ByVal outputStem As String, ByVal sheetName As String)
+    Dim detail As String, activeSheet As SldWorks.Sheet
+    On Error GoTo FailedSheet
+    If Not drawing.ActivateSheet(sheetName) Then Err.Raise 5, , "Cannot activate DXF sheet."
+    Set activeSheet = drawing.GetCurrentSheet
+    If activeSheet Is Nothing Then Err.Raise 5, , "Cannot verify active DXF sheet."
+    If StrComp(activeSheet.GetName, sheetName, vbBinaryCompare) <> 0 Then Err.Raise 5, , "Wrong DXF sheet active."
+    If CancelPending() Then Exit Sub
+    ExportOutput doc, drawingPath, outputFolder, outputStem, "DXF", sheetName
+    Exit Sub
+FailedSheet:
+    detail = Err.Description
+    failed = failed + 1
+    LogLine "DXF FAILED", drawingPath & " | sheet=" & sheetName & " | " & detail
+End Sub
+
+Private Sub ExportOutput(ByVal doc As SldWorks.ModelDoc2, ByVal drawingPath As String, _
+    ByVal outputFolder As String, ByVal outputStem As String, ByVal ext As String, ByVal sheetName As String)
+    Dim target As String, temp As String, datedStem As String, n As Long, e As Long, w As Long, ok As Boolean
+    Dim detail As String
+    On Error GoTo FailedOutput
+    If CancelPending() Then Exit Sub
+    datedStem = outputStem & " - " & stamp
+    target = fs.BuildPath(outputFolder, datedStem & "." & ext)
+    Do While fs.FileExists(target) Or fs.FolderExists(target)
+        n = n + 1
+        target = fs.BuildPath(outputFolder, datedStem & " - conflict " & Format$(n, "00") & "." & ext)
+    Loop
+    If n > 0 Then
+        collisions = collisions + 1
+        LogLine "NAME CONFLICT", drawingPath & " | " & target
+    End If
+    temp = fs.BuildPath(stage, fs.GetTempName & "." & ext)
+    ok = doc.Extension.SaveAs(temp, swSaveAsCurrentVersion, swSaveAsOptions_Silent, Nothing, e, w)
+    LogLine "SAVE " & ext, drawingPath & " | sheet=" & sheetName & " | return=" & CStr(ok) & " | error=" & e & " | warning=" & w
+    If Not ok Or e <> 0 Then Err.Raise 5, , "SOLIDWORKS " & ext & " export failed."
+    If w <> 0 Then
+        warnings = warnings + 1
+        LogLine "SAVE WARNING", drawingPath & " | " & ext & " | sheet=" & sheetName & " | code=" & w
+    End If
+    If ext = "PDF" Then
+        If Not ValidPDF(temp) Then Err.Raise 5, , "PDF failed basic structure validation."
+    Else
+        If Not ValidDXF(temp) Then Err.Raise 5, , "DXF failed basic structure validation."
+    End If
+    If CancelPending() Then
+        LogLine "CANCELLED STAGED", temp
+        Exit Sub
+    End If
+    fs.MoveFile temp, target
+    If ext = "PDF" Then
+        exported = exported + 1
+    Else
+        dxfExported = dxfExported + 1
+    End If
+    LogLine "PUBLISHED", target & " | source=" & drawingPath & " | sheet=" & sheetName & " | bytes=" & fs.GetFile(target).Size
+    Exit Sub
+FailedOutput:
+    detail = "VBA " & Err.Number & ": " & Err.Description
+    failed = failed + 1
+    LogLine ext & " FAILED", drawingPath & " | sheet=" & sheetName & " | " & detail & " | staging=" & temp
+End Sub
+
+Private Sub RestoreDxfPreferences(ByVal multi As Long, ByVal noMap As Boolean)
+    Dim ok As Boolean
+    On Error Resume Next
+    Err.Clear
+    ok = app.SetUserPreferenceIntegerValue(swDxfMultiSheetOption, multi)
+    If Not ok Or Err.Number <> 0 Then
+        warnings = warnings + 1
+        LogLine "RESTORE WARNING", "Unable to restore DXF multi-sheet preference."
+    End If
+    Err.Clear
+    app.SetUserPreferenceToggle swDXFDontShowMap, noMap
+    If app.GetUserPreferenceToggle(swDXFDontShowMap) <> noMap Or Err.Number <> 0 Then
+        warnings = warnings + 1
+        LogLine "RESTORE WARNING", "Unable to restore DXF mapping-dialog preference."
+    End If
+End Sub
+
+Private Function ValidDXF(ByVal p As String) As Boolean
+    Dim f As Integer, size As Long, span As Long, head As String, tail As String, opened As Boolean
+    On Error GoTo Done
+    If Not fs.FileExists(p) Then Exit Function
+    f = FreeFile
+    Open p For Binary Access Read As #f
+    opened = True
+    size = LOF(f)
+    If size < 20 Then GoTo Done
+    span = size
+    If span > 4096 Then span = 4096
+    head = Space$(span): tail = Space$(span)
+    Get #f, 1, head
+    Get #f, size - span + 1, tail
+    ' Accept ASCII and binary DXF, both have an EOF record.
+    If InStr(1, head, "SECTION", vbTextCompare) = 0 And Left$(head, 18) <> "AutoCAD Binary DXF" Then GoTo Done
+    ValidDXF = (InStr(1, tail, "EOF", vbTextCompare) > 0)
+Done:
+    On Error Resume Next
+    If opened Then Close #f
+End Function
 
 Private Function ValidPDF(ByVal p As String) As Boolean
     Dim f As Integer, size As Long, tailSize As Long, header As String, tail As String
@@ -477,10 +627,9 @@ Private Function SelectDestination() As String
         Exit Function
     End If
     ' Fallback for a host that does not support the modern folder picker.
-    If Not PromptDrawingCheck(checkDrawings) Then Exit Function
     Set shell = CreateObject("Shell.Application")
     Do
-        Set selected = shell.BrowseForFolder(0, "Select a destination. Click OK to run the PDF export." & vbCrLf & SUPPORT_NOTE, &H51, 0)
+        Set selected = shell.BrowseForFolder(0, "Select a destination. Click OK to run the PDF and DXF export." & vbCrLf & SUPPORT_NOTE, &H51, 0)
         If selected Is Nothing Then Exit Function
         candidate = selected.Self.Path
         If fs.FolderExists(candidate) Then
@@ -494,11 +643,10 @@ End Function
 Private Function NativeFolderPicker(ByRef handled As Boolean) As String
     Dim clsid As NativeGUID, iid As NativeGUID, customIID As NativeGUID
     Dim dialog As LongPtr, customDialog As LongPtr, shellItem As LongPtr, pathPtr As LongPtr
-    Dim options As Long, checked As Long, hr As Long, n As Long
-    Dim title As String, labelText As String, explanation As String, cancellation As String, path As String, support As String
+    Dim options As Long, hr As Long, n As Long
+    Dim title As String, cancellation As String, path As String, support As String
     On Error GoTo Failed
     handled = False
-    checkDrawings = False
     RequireHR CLSIDFromString(StrPtr("{DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7}"), clsid), "FileOpenDialog CLSID"
     RequireHR CLSIDFromString(StrPtr("{D57C7288-D4AD-4768-BE02-9D969532D960}"), iid), "IFileOpenDialog IID"
     RequireHR CLSIDFromString(StrPtr("{E6FDD21A-163F-4975-9C8C-A69F1BA37034}"), customIID), "IFileDialogCustomize IID"
@@ -509,24 +657,15 @@ Private Function NativeFolderPicker(ByRef handled As Boolean) As String
     options = (options Or &H20 Or &H40 Or &H800) And Not &H200
     ' FOS_PICKFOLDERS, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST; no multi-select.
     RequireHR VTableCall(dialog, 9, CLng(options)), "SetOptions"
-    title = "Select PDF export destination"
+    title = "Select PDF and DXF export destination"
     RequireHR VTableCall(dialog, 17, CLngPtr(StrPtr(title))), "SetTitle"
     RequireHR VTableCall(dialog, 0, CLngPtr(VarPtr(customIID)), CLngPtr(VarPtr(customDialog))), "QueryInterface IFileDialogCustomize"
     If customDialog = 0 Then Err.Raise 5, , "Folder dialog customization unavailable."
-    labelText = "Check drawings for weld symbols"
-    explanation = "Use the same setting as Recursive STEP Export to match its folder classification."
     Dim runLabel As String
     runLabel = "Select Folder and Run Export"
     RequireHR VTableCall(dialog, 18, CLngPtr(StrPtr(runLabel))), "SetOkButtonLabel"
     cancellation = "Press Esc during export to stop at a safe point."
     support = SUPPORT_NOTE
-    ' Group the short checkbox label and visible explanatory text as one layout unit.
-    Dim groupLabel As String
-    groupLabel = "Weldment classification"
-    RequireHR VTableCall(customDialog, 26, CLng(1000), CLngPtr(StrPtr(groupLabel))), "StartVisualGroup"
-    RequireHR VTableCall(customDialog, 8, CLng(1001), CLngPtr(StrPtr(labelText)), CLng(0)), "AddCheckButton"
-    RequireHR VTableCall(customDialog, 11, CLng(1002), CLngPtr(StrPtr(explanation))), "AddText"
-    RequireHR VTableCall(customDialog, 27), "EndVisualGroup"
     RequireHR VTableCall(customDialog, 11, CLng(1003), CLngPtr(StrPtr(cancellation))), "AddText"
     RequireHR VTableCall(customDialog, 11, CLng(1004), CLngPtr(StrPtr(support))), "Add support text"
     hr = VTableCall(dialog, 3, CLngPtr(GetActiveWindow()))
@@ -535,7 +674,6 @@ Private Function NativeFolderPicker(ByRef handled As Boolean) As String
         GoTo Cleanup
     End If
     RequireHR hr, "Show folder dialog"
-    RequireHR VTableCall(customDialog, 17, CLng(1001), CLngPtr(VarPtr(checked))), "GetCheckButtonState"
     RequireHR VTableCall(dialog, 20, CLngPtr(VarPtr(shellItem))), "GetResult"
     If shellItem = 0 Then Err.Raise 5, , "No folder selected."
     ' IShellItem::GetDisplayName(SIGDN_FILESYSPATH).
@@ -546,14 +684,12 @@ Private Function NativeFolderPicker(ByRef handled As Boolean) As String
     path = String$(n, vbNullChar)
     CopyMemory ByVal StrPtr(path), ByVal pathPtr, CLngPtr(n) * 2
     If Not fs.FolderExists(path) Then Err.Raise 5, , "Selected folder does not exist."
-    checkDrawings = (checked <> 0)
     NativeFolderPicker = path
     handled = True
     GoTo Cleanup
 Failed:
     pickerIssue = CStr(Err.Number) & " | " & Err.Description
     Debug.Print "Modern folder dialog unavailable: " & pickerIssue & " | " & SUPPORT_NOTE
-    checkDrawings = False
     handled = False
 Cleanup:
     On Error Resume Next
@@ -592,50 +728,4 @@ Private Function VTableCall(ByVal instance As LongPtr, ByVal slot As Long, Param
     hr = DispCallFunc(instance, CLngPtr(slot) * 8, 4, 3, n, typePtr, argPtr, result)
     RequireHR hr, "DispCallFunc"
     VTableCall = CLng(result)
-End Function
-
-Private Function PromptDrawingCheck(ByRef enabled As Boolean) As Boolean
-    Dim title As String, instruction As String, explanation As String, checkboxText As String
-    Dim answer As VbMsgBoxResult
-    enabled = False
-    title = "PDF Export Options"
-    instruction = "Optional weldment classification"
-    checkboxText = "Check drawings for weld symbols"
-    explanation = "Use the same setting as Recursive STEP Export to match its folder classification." & vbCrLf & _
-                  "Press Esc during export to stop at a safe point." & vbCrLf & SUPPORT_NOTE
-#If Win64 Then
-    ' TASKDIALOGCONFIG is byte-packed (160 bytes on x64); VBA UDTs insert padding.
-    ' Build the native structure explicitly to keep this a single-module macro.
-    Dim config(0 To 159) As Byte
-    Dim size As Long, flags As Long, buttons As Long, defaultButton As Long
-    Dim p As LongPtr, hr As Long, pressed As Long, radio As Long, checked As Long
-    On Error GoTo Fallback
-    size = 160
-    flags = &H8              ' TDF_ALLOW_DIALOG_CANCELLATION
-    buttons = &H9            ' TDCBF_OK_BUTTON | TDCBF_CANCEL_BUTTON
-    defaultButton = 1        ' IDOK
-    CopyMemory config(0), size, 4
-    p = GetActiveWindow(): CopyMemory config(4), p, 8
-    CopyMemory config(20), flags, 4
-    CopyMemory config(24), buttons, 4
-    p = StrPtr(title): CopyMemory config(28), p, 8
-    p = StrPtr(instruction): CopyMemory config(44), p, 8
-    p = StrPtr(explanation): CopyMemory config(52), p, 8
-    CopyMemory config(72), defaultButton, 4
-    p = StrPtr(checkboxText): CopyMemory config(92), p, 8
-    hr = TaskDialogIndirect(config(0), pressed, radio, checked)
-    If hr <> 0 Then GoTo Fallback
-    If pressed = 1 Then
-        enabled = (checked <> 0)
-        PromptDrawingCheck = True
-    End If
-    Exit Function
-Fallback:
-    ' A host without Common Controls v6 still offers the same explicit opt-in.
-    On Error GoTo 0
-#End If
-    answer = MsgBox(checkboxText & "?" & vbCrLf & vbCrLf & explanation, vbYesNoCancel Or vbQuestion Or vbDefaultButton2, title)
-    If answer = vbCancel Then Exit Function
-    enabled = (answer = vbYes)
-    PromptDrawingCheck = True
 End Function
