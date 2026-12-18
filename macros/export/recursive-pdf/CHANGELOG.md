@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.3-beta (2026-12-18)
+
+- Filter Toolbox parts, virtual parts/assemblies, BOM-excluded parts, envelopes and suppressed components. Continue through virtual assemblies to eligible external descendants.
+- Apply occurrence-specific BOM eligibility before deduplication using the parent assembly configuration.
+- Place multi-sheet DXF sheet numbers after the export date.
+- Provide a scrollable completion report, grouped unique missing drawings, clipboard copy and skip counters.
+- SOLIDWORKS compilation and runtime testing pending.
+
 ## 0.2.2-beta (2026-12-18)
 
 - Replace quality-check sheet activation with GetViews traversal after 59 activation failures in 0.2.1-beta. Verify sheet count and skip the sheet object in each group.
