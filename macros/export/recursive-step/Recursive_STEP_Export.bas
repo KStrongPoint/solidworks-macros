@@ -1,0 +1,537 @@
+Attribute VB_Name = "RecursiveSTEPExportV51"
+Option Explicit
+
+' SOLIDWORKS VBA7 (64-bit). Run from a resolved/supported assembly mode.
+' No native SOLIDWORKS documents are saved.
+Private Declare PtrSafe Function SetTimer Lib "user32" (ByVal hwnd As LongPtr, ByVal id As LongPtr, ByVal ms As Long, ByVal callback As LongPtr) As LongPtr
+Private Declare PtrSafe Function KillTimer Lib "user32" (ByVal hwnd As LongPtr, ByVal id As LongPtr) As Long
+Private Declare PtrSafe Function EnumWindows Lib "user32" (ByVal callback As LongPtr, ByVal param As LongPtr) As Long
+Private Declare PtrSafe Function EnumChildWindows Lib "user32" (ByVal hwnd As LongPtr, ByVal callback As LongPtr, ByVal param As LongPtr) As Long
+Private Declare PtrSafe Function GetWindowThreadProcessId Lib "user32" (ByVal hwnd As LongPtr, ByRef pid As Long) As Long
+Private Declare PtrSafe Function GetCurrentProcessId Lib "kernel32" () As Long
+Private Declare PtrSafe Function GetWindowTextA Lib "user32" (ByVal hwnd As LongPtr, ByVal buf As String, ByVal size As Long) As Long
+Private Declare PtrSafe Function GetClassNameA Lib "user32" (ByVal hwnd As LongPtr, ByVal buf As String, ByVal size As Long) As Long
+Private Declare PtrSafe Function IsWindowVisible Lib "user32" (ByVal hwnd As LongPtr) As Long
+Private Declare PtrSafe Function IsWindowEnabled Lib "user32" (ByVal hwnd As LongPtr) As Long
+Private Declare PtrSafe Function PostMessageA Lib "user32" (ByVal hwnd As LongPtr, ByVal msg As Long, ByVal wp As LongPtr, ByVal lp As LongPtr) As Long
+
+
+Private app As SldWorks.SldWorks
+Private fs As Object, seen As Object, names As Object
+Private queue As Collection, visibleDocs As Collection, virtualDocs As Collection
+Private folder As String, suffix As String, stage As String, reportPath As String
+Private report As Object
+Private timer As LongPtr, noButton As LongPtr, dialogText As String
+Private clicked As LongPtr, busy As Boolean
+Private declined As Long, exported As Long, failed As Long, recovered As Long
+Private toolboxSkipped As Long, promotedSkipped As Long, virtualSkipped As Long
+Private suppressedSkipped As Long, duplicateSkipped As Long, virtualExported As Long
+
+Public Sub main()
+    Dim root As SldWorks.ModelDoc2, cfg As SldWorks.Configuration
+    Dim comp As SldWorks.Component2, doc As SldWorks.ModelDoc2
+    Dim docs As Variant, item As Variant, i As Long, e As Long
+    Dim summary As String, stamp As String, candidate As String
+    On Error GoTo Fatal
+    Set app = Application.SldWorks
+    Set root = app.ActiveDoc
+    If root Is Nothing Then MsgBox "Open an assembly first.": Exit Sub
+    If root.GetType <> swDocASSEMBLY Then MsgBox "Open an assembly first.": Exit Sub
+    Set fs = CreateObject("Scripting.FileSystemObject")
+    folder = SelectDestination()
+    If folder = "" Then Exit Sub
+    suffix = " - " & Format$(Date, "yyyymmdd") & ".STEP"
+    Set seen = CreateObject("Scripting.Dictionary"): seen.CompareMode = vbTextCompare
+    Set names = CreateObject("Scripting.Dictionary"): names.CompareMode = vbTextCompare
+    Set queue = New Collection
+    Set visibleDocs = New Collection
+    Set virtualDocs = New Collection
+    exported = 0: failed = 0: declined = 0: recovered = 0
+    toolboxSkipped = 0: promotedSkipped = 0: virtualSkipped = 0
+    suppressedSkipped = 0: duplicateSkipped = 0: virtualExported = 0
+    stage = "": reportPath = "": Set report = Nothing
+    stamp = Format$(Now, "yyyymmdd_hhnnss")
+    candidate = fs.BuildPath(folder, "STEP Export Log - " & stamp & ".txt")
+    i = 1
+    Do While fs.FileExists(candidate)
+        candidate = fs.BuildPath(folder, "STEP Export Log - " & stamp & "_" & i & ".txt")
+        i = i + 1
+    Loop
+    reportPath = candidate
+    Set report = fs.CreateTextFile(reportPath, False, True)
+    LogLine "START", "Version 5.1 | " & root.GetTitle & " | destination=" & folder
+    stage = fs.BuildPath(folder, "STEP_TEMP_" & fs.GetTempName)
+    fs.CreateFolder stage
+    docs = app.GetDocuments
+    If IsArray(docs) Then
+        For i = LBound(docs) To UBound(docs)
+            Set doc = docs(i)
+            If doc.Visible Then visibleDocs.Add doc
+        Next
+    End If
+    ResolveAssembly root
+    Set cfg = root.ConfigurationManager.ActiveConfiguration
+    Set comp = cfg.GetRootComponent3(True)
+    If comp Is Nothing Then Err.Raise 5, , "Cannot read assembly tree."
+    CollectChildren comp
+    LogLine "QUEUE", CStr(queue.Count) & " unique component candidates, plus active assembly."
+    For Each item In queue
+        Set comp = item
+        ExportOne comp, root
+    Next
+    ExportWithRetry root, False
+    GoTo Finish
+Fatal:
+    Dim fatalMessage As String
+    fatalMessage = "Macro error " & Err.Number & ": " & Err.Description
+    RecordFailure fatalMessage
+Finish:
+    StopMonitor
+    On Error Resume Next
+    If Not root Is Nothing Then app.ActivateDoc3 ActivationName(root, False), False, swDontRebuildActiveDoc, e
+    summary = "Exported and verified: " & exported & vbCrLf & _
+              "  Virtual parts exported: " & virtualExported & vbCrLf & _
+              "Recovered by retry: " & recovered & vbCrLf & _
+              "Failures: " & failed & vbCrLf & vbCrLf & _
+              "Intentionally skipped:" & vbCrLf & _
+              "  Toolbox files: " & toolboxSkipped & vbCrLf & _
+              "  Virtual assembly occurrences: " & virtualSkipped & vbCrLf & _
+              "  Promoted assembly occurrences: " & promotedSkipped & vbCrLf & _
+              "  Suppressed occurrences: " & suppressedSkipped & vbCrLf & _
+              "  Duplicate occurrences: " & duplicateSkipped & vbCrLf & _
+              "Warnings declined: " & declined
+    If Len(stage) > 0 Then
+        If fs.FolderExists(stage) Then
+            If fs.GetFolder(stage).Files.Count = 0 And fs.GetFolder(stage).SubFolders.Count = 0 Then
+                fs.DeleteFolder stage, False
+            Else
+                LogLine "NOTICE", "Staging folder retained for inspection/recovery: " & stage
+            End If
+        End If
+    End If
+    LogLine "SUMMARY", Replace(summary, vbCrLf, " | ")
+    If Not report Is Nothing Then report.Close
+    Set report = Nothing
+    Set queue = Nothing: Set visibleDocs = Nothing: Set virtualDocs = Nothing
+    If Len(fatalMessage) > 0 Then summary = summary & vbCrLf & fatalMessage
+    If Len(reportPath) > 0 Then summary = summary & vbCrLf & vbCrLf & "Log: " & reportPath
+    MsgBox summary, IIf(failed > 0, vbExclamation, vbInformation), "STEP Export V5.1"
+End Sub
+
+Private Sub CollectChildren(ByVal parent As SldWorks.Component2)
+    Dim children As Variant, c As SldWorks.Component2, i As Long
+    children = parent.GetChildren
+    If Not IsArray(children) Then Exit Sub
+    For i = LBound(children) To UBound(children)
+        Set c = children(i)
+        CollectComponent c
+    Next
+End Sub
+
+Private Sub CollectComponent(ByVal c As SldWorks.Component2)
+    Dim doc As SldWorks.ModelDoc2, cfg As SldWorks.Configuration
+    Dim p As String, key As String, isV As Boolean, typ As Long
+    Dim detail As String
+    On Error GoTo FailedCollect
+    detail = c.Name2
+    If c.IsSuppressed Then
+        suppressedSkipped = suppressedSkipped + 1
+        LogLine "SKIP SUPPRESSED", detail
+        Exit Sub
+    End If
+    isV = c.IsVirtual
+    p = c.GetPathName
+    Set doc = c.GetModelDoc2
+    If Not doc Is Nothing Then
+        typ = doc.GetType
+    ElseIf LCase$(Right$(p, 7)) = ".sldasm" Then
+        typ = swDocASSEMBLY
+    ElseIf LCase$(Right$(p, 7)) = ".sldprt" Then
+        typ = swDocPART
+    Else
+        Err.Raise 5, , "Cannot identify component type."
+    End If
+    ' Always walk the children before deciding whether the assembly itself is eligible.
+    If typ = swDocASSEMBLY Then
+        CollectChildren c
+        If isV Then
+            virtualSkipped = virtualSkipped + 1
+            LogLine "SKIP VIRTUAL ASSEMBLY", detail
+            Exit Sub
+        End If
+        If doc Is Nothing Then Err.Raise 5, , "Cannot inspect BOM setting."
+        Set cfg = doc.GetConfigurationByName(c.ReferencedConfiguration)
+        If cfg Is Nothing Then Err.Raise 5, , "Cannot inspect referenced BOM configuration."
+        If cfg.ChildComponentDisplayInBOM = swChildComponent_Promote Then
+            promotedSkipped = promotedSkipped + 1
+            LogLine "SKIP PROMOTED ASSEMBLY", detail
+            Exit Sub
+        End If
+    End If
+    If typ <> swDocPART And typ <> swDocASSEMBLY Then Err.Raise 5, , "Unsupported document type."
+    If isV Or Len(p) = 0 Then
+        If doc Is Nothing Then Err.Raise 5, , "Virtual/unsaved part is not loaded."
+        If typ <> swDocPART Then Err.Raise 5, , "Unsaved non-virtual assembly has no path."
+        ' Identify internal parts by the actual loaded model, not the occurrence name.
+        If ContainsDoc(virtualDocs, doc) Then
+            duplicateSkipped = duplicateSkipped + 1
+            LogLine "SKIP DUPLICATE", detail
+            Exit Sub
+        End If
+        virtualDocs.Add doc
+    Else
+        key = p
+        If seen.Exists(key) Then
+            duplicateSkipped = duplicateSkipped + 1
+            LogLine "SKIP DUPLICATE", detail & " | " & p
+            Exit Sub
+        End If
+        seen.Add key, True
+    End If
+    queue.Add c
+    Exit Sub
+FailedCollect:
+    RecordFailure "Collect | " & detail & " | " & p & " | VBA " & Err.Number & ": " & Err.Description
+End Sub
+
+Private Function SameDoc(ByVal a As SldWorks.ModelDoc2, ByVal b As SldWorks.ModelDoc2) As Boolean
+    If a Is Nothing Or b Is Nothing Then Exit Function
+    If a Is b Then
+        SameDoc = True
+        Exit Function
+    End If
+    If app.IsSame(a, b) = swObjectSame Then
+        SameDoc = True
+    ElseIf a.GetType = b.GetType Then
+        If Len(a.GetPathName) > 0 Then
+            SameDoc = (StrComp(a.GetPathName, b.GetPathName, vbTextCompare) = 0)
+        End If
+    End If
+End Function
+
+Private Function ContainsDoc(ByVal items As Collection, ByVal doc As SldWorks.ModelDoc2) As Boolean
+    Dim item As Variant, other As SldWorks.ModelDoc2
+    For Each item In items
+        Set other = item
+        If SameDoc(doc, other) Then ContainsDoc = True: Exit Function
+    Next
+End Function
+
+Private Sub ExportOne(ByVal c As SldWorks.Component2, ByVal root As SldWorks.ModelDoc2)
+    Dim doc As SldWorks.ModelDoc2, active As SldWorks.ModelDoc2
+    Dim typ As Long, e As Long, w As Long, isV As Boolean
+    Dim closeAfter As Boolean, title As String, p As String, detail As String
+    On Error GoTo FailedOne
+    detail = c.Name2
+    p = c.GetPathName
+    isV = c.IsVirtual Or Len(p) = 0
+    Set doc = c.GetModelDoc2
+    If doc Is Nothing And Not isV Then Set doc = app.GetOpenDocumentByName(p)
+    If doc Is Nothing Then
+        If isV Then Err.Raise 5, , "Internal part is not loaded."
+        If LCase$(Right$(p, 7)) = ".sldasm" Then
+            typ = swDocASSEMBLY
+        Else
+            typ = swDocPART
+        End If
+        Set doc = app.OpenDoc6(p, typ, swOpenDocOptions_Silent Or swOpenDocOptions_ReadOnly, "", e, w)
+        LogLine "OPEN", p & " | error=" & e & " | warning=" & w
+    End If
+    If doc Is Nothing Then Err.Raise 5, , "Cannot load model. Open error=" & e & ", warning=" & w
+    closeAfter = Not ContainsDoc(visibleDocs, doc)
+    title = ActivationName(doc, isV)
+    If doc.GetType = swDocPART Then
+        If doc.Extension.ToolboxPartType <> 0 Then
+            toolboxSkipped = toolboxSkipped + 1
+            LogLine "SKIP TOOLBOX", detail & " | " & p
+            GoTo Cleanup
+        End If
+    End If
+    ExportWithRetry doc, isV
+    GoTo Cleanup
+FailedOne:
+    RecordFailure "Load/check | " & detail & " | " & p & " | VBA " & Err.Number & ": " & Err.Description
+Cleanup:
+    StopMonitor
+    On Error Resume Next
+    Set active = app.ActivateDoc3(ActivationName(root, False), False, swDontRebuildActiveDoc, e)
+    If closeAfter And Len(title) > 0 Then
+        Err.Clear
+        If doc.Visible Then app.CloseDoc title
+        If Err.Number <> 0 Then LogLine "NOTICE", "Close failed: " & title & " | " & Err.Description
+    End If
+    Set active = Nothing: Set doc = Nothing
+End Sub
+
+Private Sub ExportWithRetry(ByVal doc As SldWorks.ModelDoc2, ByVal isV As Boolean)
+    Dim target As String, tempFile As String, detail As String, cfg As String
+    Dim attempt As Long, reason As String
+    On Error GoTo FailedSetup
+    detail = doc.GetPathName
+    If Len(detail) = 0 Then detail = doc.GetTitle
+    cfg = doc.ConfigurationManager.ActiveConfiguration.Name
+    target = fs.BuildPath(folder, OutputStem(doc, isV) & suffix)
+    If names.Exists(target) Then
+        Err.Raise 5, , "Output filename collision with " & names(target) & ": " & target
+    End If
+    names.Add target, detail
+    tempFile = fs.BuildPath(stage, fs.GetFileName(target))
+    For attempt = 1 To 2
+        reason = ""
+        LogLine "ATTEMPT " & attempt, detail & " | configuration=" & cfg & " | target=" & target
+        If ExportAttempt(doc, cfg, tempFile, target, attempt, reason) Then
+            exported = exported + 1
+            If isV Then virtualExported = virtualExported + 1
+            If attempt = 2 Then recovered = recovered + 1
+            LogLine "SUCCESS", target & " | bytes=" & fs.GetFile(target).Size & " | attempt=" & attempt
+            Exit Sub
+        End If
+        LogLine "ATTEMPT FAILED", detail & " | " & reason
+        ' A rollback failure requires manual intervention; do not risk the backup.
+        If fs.FileExists(tempFile & ".backup") Then Exit For
+    Next
+    RecordFailure detail & " | configuration=" & cfg & " | target=" & target & " | " & reason
+    On Error Resume Next
+    If Not fs.FileExists(tempFile & ".backup") Then
+        If fs.FileExists(tempFile) Then fs.DeleteFile tempFile, True
+    End If
+    Exit Sub
+FailedSetup:
+    RecordFailure "Export setup | " & detail & " | VBA " & Err.Number & ": " & Err.Description
+End Sub
+
+Private Function ExportAttempt(ByVal doc As SldWorks.ModelDoc2, ByVal cfg As String, _
+    ByVal tempFile As String, ByVal target As String, ByVal attempt As Long, _
+    ByRef reason As String) As Boolean
+    Dim active As SldWorks.ModelDoc2, activated As SldWorks.ModelDoc2
+    Dim e As Long, w As Long, a As Long, saveResult As Long, rebuildOK As Boolean
+    Dim phase As String, check As String, beforeDeclined As Long
+    On Error GoTo FailedAttempt
+    phase = "Clear staging file"
+    If fs.FileExists(tempFile) Then fs.DeleteFile tempFile, True
+    phase = "Activate document"
+    Set activated = app.ActivateDoc3(ActivationName(doc, Not fs.FileExists(doc.GetPathName)), False, swDontRebuildActiveDoc, a)
+    Set active = app.ActiveDoc
+    If Not SameDoc(doc, active) Then Err.Raise 5, , "Wrong or missing active document. Activation code=" & a
+    LogLine "ACTIVATE", active.GetTitle & " | code=" & a
+    If StrComp(active.ConfigurationManager.ActiveConfiguration.Name, cfg, vbTextCompare) <> 0 Then
+        Err.Raise 5, , "Active configuration changed unexpectedly; not switching configurations."
+    End If
+    phase = "Resolve/rebuild"
+    If active.GetType = swDocASSEMBLY Then ResolveAssembly active
+    If attempt = 2 Then
+        rebuildOK = active.ForceRebuild3(False)
+        LogLine "RETRY REBUILD", active.GetTitle & " | result=" & CStr(rebuildOK)
+    End If
+    phase = "STEP SaveAs"
+    active.ClearSelection2 True
+    clicked = 0
+    beforeDeclined = declined
+    timer = SetTimer(0, 0, 200, AddressOf TimerProc)
+    If timer = 0 Then Err.Raise 5, , "Cannot start warning monitor."
+    ' Accept either 1 or -1 as a successful COM Boolean return.
+    ' Do not apply VBA's bitwise Not to a value from the SOLIDWORKS API.
+    saveResult = CLng(active.Extension.SaveAs(tempFile, swSaveAsCurrentVersion, swSaveAsOptions_Silent, Nothing, e, w))
+    StopMonitor
+    check = StepCheck(tempFile)
+    LogLine "SAVE RESULT", "return=" & CStr(saveResult <> 0) & " | raw=" & saveResult & " | error=" & e & " (0x" & Hex$(e) & _
+            ") | warning=" & w & " (0x" & Hex$(w) & ") | declined dialogs=" & _
+            (declined - beforeDeclined) & " | staged output=" & check
+    If saveResult = 0 Or e <> 0 Or check <> "OK" Then
+        reason = "SaveAs=" & CStr(saveResult <> 0) & "; raw=" & saveResult & "; error=" & e & "; warning=" & w & "; output=" & check
+        If saveResult = 0 And e = 0 And w = 0 Then reason = reason & "; SOLIDWORKS supplied no diagnostic code"
+        Exit Function
+    End If
+    phase = "Publish verified file"
+    If Not PublishStep(tempFile, target, reason) Then Exit Function
+    ExportAttempt = True
+    Exit Function
+FailedAttempt:
+    reason = phase & " | VBA " & Err.Number & ": " & Err.Description & _
+             " | activation=" & a & " | save error=" & e & " | save warning=" & w
+    StopMonitor
+End Function
+
+Private Function StepCheck(ByVal fileName As String) As String
+    Dim n As Integer, length As Long, sample As Long, opened As Boolean
+    Dim head As String, tail As String
+    On Error GoTo CheckFailed
+    If Not fs.FileExists(fileName) Then StepCheck = "missing": Exit Function
+    n = FreeFile
+    Open fileName For Binary Access Read As #n
+    opened = True
+    length = LOF(n)
+    If length < 40 Then
+        StepCheck = "empty or too short (" & length & " bytes)"
+    Else
+        sample = length
+        If sample > 4096 Then sample = 4096
+        head = Space$(sample): tail = Space$(sample)
+        Get #n, 1, head
+        Get #n, length - sample + 1, tail
+        If InStr(1, head, "ISO-10303-21;", vbTextCompare) = 0 Then
+            StepCheck = "missing STEP header"
+        ElseIf InStr(1, tail, "END-ISO-10303-21;", vbTextCompare) = 0 Then
+            StepCheck = "missing STEP end marker"
+        Else
+            StepCheck = "OK"
+        End If
+    End If
+    Close #n
+    Exit Function
+CheckFailed:
+    StepCheck = "verification error " & Err.Number & ": " & Err.Description
+    On Error Resume Next
+    If opened Then Close #n
+End Function
+
+Private Function PublishStep(ByVal tempFile As String, ByVal target As String, _
+    ByRef reason As String) As Boolean
+    Dim backup As String, movedOld As Boolean, movedNew As Boolean, check As String
+    On Error GoTo PublishFailed
+    backup = tempFile & ".backup"
+    If fs.FileExists(backup) Then Err.Raise 5, , "Existing recovery backup: " & backup
+    If fs.FileExists(target) Then
+        ' Preserve the previous export until the new one is installed and checked.
+        fs.MoveFile target, backup
+        movedOld = True
+    End If
+    fs.MoveFile tempFile, target
+    movedNew = True
+    check = StepCheck(target)
+    If check <> "OK" Then Err.Raise 5, , "Final verification: " & check
+    PublishStep = True
+    If movedOld Then
+        On Error Resume Next
+        fs.DeleteFile backup, True
+        If Err.Number <> 0 Then LogLine "NOTICE", "Old STEP backup retained: " & backup
+    End If
+    Exit Function
+PublishFailed:
+    reason = "Publish | VBA " & Err.Number & ": " & Err.Description
+    On Error Resume Next
+    If movedNew Then fs.MoveFile target, tempFile
+    If movedOld Then
+        Err.Clear
+        fs.MoveFile backup, target
+        If Err.Number <> 0 Then reason = reason & " | RESTORE FAILED; previous STEP retained at " & backup
+    End If
+End Function
+
+Private Function ActivationName(ByVal doc As SldWorks.ModelDoc2, ByVal isV As Boolean) As String
+    ' Include extension for external files to avoid activating a same-named part/assembly.
+    ActivationName = doc.GetTitle
+    If Not isV Then
+        If Len(doc.GetPathName) > 0 Then ActivationName = fs.GetFileName(doc.GetPathName)
+    End If
+End Function
+
+Private Function OutputStem(ByVal doc As SldWorks.ModelDoc2, ByVal isV As Boolean) As String
+    Dim value As String, ch As Variant
+    value = doc.GetPathName
+    If isV Or Len(value) = 0 Then value = doc.GetTitle
+    value = Mid$(value, InStrRev(value, "\") + 1)
+    If LCase$(Right$(value, 7)) = ".sldprt" Or LCase$(Right$(value, 7)) = ".sldasm" Then
+        value = Left$(value, Len(value) - 7)
+    End If
+    For Each ch In Array("\", "/", ":", "*", "?", Chr$(34), "<", ">", "|")
+        value = Replace(value, CStr(ch), "_")
+    Next
+    If Len(value) = 0 Then Err.Raise 5, , "Empty output filename."
+    OutputStem = value
+End Function
+
+Private Sub LogLine(ByVal status As String, ByVal message As String)
+    Debug.Print status & " | " & message
+    If Not report Is Nothing Then report.WriteLine Format$(Now, "hh:nn:ss") & " | " & status & " | " & message
+End Sub
+
+Private Sub RecordFailure(ByVal message As String)
+    failed = failed + 1
+    On Error Resume Next
+    LogLine "FAILURE", message
+End Sub
+
+Private Sub StopMonitor()
+    If timer <> 0 Then KillTimer 0, timer
+    timer = 0: busy = False
+End Sub
+
+Public Sub TimerProc(ByVal hwnd As LongPtr, ByVal msg As Long, ByVal id As LongPtr, ByVal tick As Long)
+    On Error Resume Next
+    If timer = 0 Or busy Then Exit Sub
+    busy = True
+    EnumWindows AddressOf ScanWindow, 0
+    busy = False
+End Sub
+
+Public Function ScanWindow(ByVal hwnd As LongPtr, ByVal param As LongPtr) As Long
+    Dim pid As Long
+    On Error Resume Next
+    ScanWindow = 1
+    If IsWindowVisible(hwnd) = 0 Then Exit Function
+    GetWindowThreadProcessId hwnd, pid
+    If pid <> GetCurrentProcessId() Then Exit Function
+    If WindowClass(hwnd) <> "#32770" Then Exit Function
+    dialogText = "": noButton = 0
+    EnumChildWindows hwnd, AddressOf ScanChild, 0
+    If noButton = 0 Then Exit Function
+    If InStr(dialogText, "hidden") = 0 Or InStr(dialogText, "suppressed") = 0 Or InStr(dialogText, "resolve") = 0 Then Exit Function
+    If IsWindowEnabled(noButton) = 0 Then Exit Function
+    If clicked = hwnd Then Exit Function
+    If PostMessageA(noButton, &HF5, 0, 0) <> 0 Then
+        clicked = hwnd
+        declined = declined + 1
+    End If
+End Function
+
+Public Function ScanChild(ByVal hwnd As LongPtr, ByVal param As LongPtr) As Long
+    Dim s As String
+    On Error Resume Next
+    ScanChild = 1
+    s = LCase$(Trim$(Replace(WindowText(hwnd), "&", "")))
+    If WindowClass(hwnd) = "Button" And s = "no" Then noButton = hwnd
+    dialogText = dialogText & " " & s
+End Function
+
+Private Function WindowText(ByVal hwnd As LongPtr) As String
+    Dim buf As String, n As Long
+    buf = String$(4096, vbNullChar)
+    n = GetWindowTextA(hwnd, buf, Len(buf))
+    WindowText = Left$(buf, n)
+End Function
+
+Private Function WindowClass(ByVal hwnd As LongPtr) As String
+    Dim buf As String, n As Long
+    buf = String$(256, vbNullChar)
+    n = GetClassNameA(hwnd, buf, Len(buf))
+    WindowClass = Left$(buf, n)
+End Function
+
+Private Function SelectDestination() As String
+    Dim shell As Object, selected As Object, candidate As String
+    Set shell = CreateObject("Shell.Application")
+    ' BIF_RETURNONLYFSDIRS + BIF_EDITBOX + BIF_NEWDIALOGSTYLE.
+    ' The edit box accepts a pasted full folder path.
+    Do
+        Set selected = shell.BrowseForFolder(0, "Select a folder or paste its full path into the folder field.", &H51, 0)
+        If selected Is Nothing Then Exit Function
+        candidate = selected.Self.Path
+        If fs.FolderExists(candidate) Then
+            SelectDestination = candidate
+            Exit Function
+        End If
+        MsgBox "Select an existing filesystem folder.", vbExclamation
+    Loop
+End Function
+
+Private Sub ResolveAssembly(ByVal doc As SldWorks.ModelDoc2)
+    Dim assembly As SldWorks.AssemblyDoc, result As Long
+    Set assembly = doc
+    result = assembly.ResolveAllLightWeightComponents(False)
+    LogLine "RESOLVE", doc.GetTitle & " | result=" & result & " | remaining=" & assembly.GetLightWeightComponentCount
+    If assembly.GetLightWeightComponentCount > 0 Then
+        Err.Raise 5, , "Lightweight components remain unresolved in " & doc.GetTitle & " | result=" & result
+    End If
+End Sub
+

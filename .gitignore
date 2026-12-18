@@ -1,0 +1,24 @@
+# SOLIDWORKS documents and compiled macros
+*.SLDPRT
+*.SLDASM
+*.SLDDRW
+*.swp
+*.swb
+*.sldprt
+*.sldasm
+*.slddrw
+# CAD exports and temporary output
+*.step
+*.stp
+*.STEP
+*.STP
+*.dxf
+*.dwg
+*.igs
+*.iges
+STEP_TEMP_*/
+STEP Export Log*.txt
+*.backup
+# Local settings
+.env
+.vscode/
