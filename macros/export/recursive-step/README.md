@@ -1,6 +1,6 @@
 # Recursive STEP Export
 
-Version 5.2. SOLIDWORKS VBA7 (64-bit).
+Version 5.3. SOLIDWORKS VBA7 (64-bit).
 
 ## Run
 
@@ -8,7 +8,7 @@ Version 5.2. SOLIDWORKS VBA7 (64-bit).
 2. Open the VBA macro editor and create or edit a macro. Import `Recursive_STEP_Export.bas` as a standard module, with the SOLIDWORKS type libraries referenced. Remove any older copy of the module to avoid duplicate entry points.
 3. Run `main` and select an existing destination folder.
 
-Exports are named `<model name> - YYYYMMDD.STEP`. The macro verifies the STEP header and end marker, retries failures, and preserves existing outputs until verified replacements are installed. It skips suppressed components, Toolbox parts, duplicate external paths, duplicate virtual parts, and promoted and virtual assembly occurrences (while traversing their children). The active top-level assembly is exported. It uses the loaded active configurations and does not save native CAD documents. An export log is written to the destination.
+Exports are named `<model name> - YYYYMMDD.STEP`. The macro verifies the STEP header and end marker, retries failures, and preserves existing outputs until verified replacements are installed. It skips suppressed components, Toolbox parts, duplicate external paths, duplicate virtual parts, and promoted and virtual assembly occurrences (while traversing their children). The active top-level assembly is exported. It captures the loaded active configuration before activation, restores it if activation changes it, rebuilds after a restoration, verifies the active configuration immediately before STEP export, and does not save native CAD documents. An export log is written to the destination.
 
 ## Validation
 
@@ -23,4 +23,10 @@ The macro creates or reuses both folders under the selected destination:
 
 The log remains in the selected destination. Temporary staging is separate for the two categories; empty staging folders are removed and non-empty recovery folders are retained.
 
-Version 5.2 is statically reviewed but has not yet been tested in SOLIDWORKS. Test a small assembly with both part and assembly exports, an existing destination, repeated runs, and same-named documents of differing types before full production use.
+Version 5.2: the supplied SOLIDWORKS test log reported 99 verified exports (83 parts, 16 assemblies), one configuration mismatch failure and zero recovered retries. The destination split worked.
+
+## Configuration recovery (5.3)
+
+If activating a model changes its captured active configuration, the macro attempts to restore only the captured configuration, rebuilds it, and records the expected and actual configuration names. The active model and configuration are verified again immediately before SaveAs. If restoration, rebuild or verification fails, the normal retry/failure path applies. No native model is saved; the in-memory configuration and rebuild state can change.
+
+Version 5.3 is statically reviewed; SOLIDWORKS runtime validation is pending. Repeat the same assembly test and check for 100 verified exports, zero failures, and any CONFIGURATION CHANGED / CONFIGURATION RESTORE / CONFIGURATION VERIFIED log entries. Test a small assembly with both part and assembly exports, repeated runs, and same-named documents of differing types before full production use.

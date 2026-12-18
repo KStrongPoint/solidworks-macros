@@ -1,4 +1,4 @@
-Attribute VB_Name = "RecursiveSTEPExportV52"
+Attribute VB_Name = "RecursiveSTEPExportV53"
 Option Explicit
 
 ' SOLIDWORKS VBA7 (64-bit). Run from a resolved/supported assembly mode.
@@ -62,7 +62,7 @@ Public Sub main()
     Loop
     reportPath = candidate
     Set report = fs.CreateTextFile(reportPath, False, True)
-    LogLine "START", "Version 5.2 | " & root.GetTitle & " | destination=" & folder
+    LogLine "START", "Version 5.3 | " & root.GetTitle & " | destination=" & folder
     partsFolder = fs.BuildPath(folder, "Parts")
     assembliesFolder = fs.BuildPath(folder, "Assemblies and Weldments")
     If Not fs.FolderExists(partsFolder) Then fs.CreateFolder partsFolder
@@ -129,7 +129,7 @@ Finish:
     Set queue = Nothing: Set visibleDocs = Nothing: Set virtualDocs = Nothing
     If Len(fatalMessage) > 0 Then summary = summary & vbCrLf & fatalMessage
     If Len(reportPath) > 0 Then summary = summary & vbCrLf & vbCrLf & "Log: " & reportPath
-    MsgBox summary, IIf(failed > 0, vbExclamation, vbInformation), "STEP Export V5.2"
+    MsgBox summary, IIf(failed > 0, vbExclamation, vbInformation), "STEP Export V5.3"
 End Sub
 
 Private Sub RemoveEmptyStageFolder(ByVal path As String)
@@ -340,6 +340,7 @@ Private Function ExportAttempt(ByVal doc As SldWorks.ModelDoc2, ByVal cfg As Str
     Dim active As SldWorks.ModelDoc2, activated As SldWorks.ModelDoc2
     Dim e As Long, w As Long, a As Long, saveResult As Long, rebuildOK As Boolean
     Dim phase As String, check As String, beforeDeclined As Long
+    Dim restored As Boolean, rebuildResult As Long
     On Error GoTo FailedAttempt
     phase = "Clear staging file"
     If fs.FileExists(tempFile) Then fs.DeleteFile tempFile, True
@@ -348,17 +349,25 @@ Private Function ExportAttempt(ByVal doc As SldWorks.ModelDoc2, ByVal cfg As Str
     Set active = app.ActiveDoc
     If Not SameDoc(doc, active) Then Err.Raise 5, , "Wrong or missing active document. Activation code=" & a
     LogLine "ACTIVATE", active.GetTitle & " | code=" & a
-    If StrComp(active.ConfigurationManager.ActiveConfiguration.Name, cfg, vbTextCompare) <> 0 Then
-        Err.Raise 5, , "Active configuration changed unexpectedly; not switching configurations."
-    End If
+    phase = "Restore captured configuration"
+    restored = RestoreExportConfiguration(active, cfg)
     phase = "Resolve/rebuild"
     If active.GetType = swDocASSEMBLY Then ResolveAssembly active
+    If restored Then
+        ' Rebuild the restored configuration without saving the native model.
+        rebuildResult = CLng(active.EditRebuild3())
+        LogLine "CONFIGURATION REBUILD", active.GetTitle & " | configuration=" & cfg & " | raw=" & rebuildResult
+        If rebuildResult = 0 Then Err.Raise 5, , "Rebuild failed after restoring configuration " & cfg
+    End If
     If attempt = 2 Then
         rebuildOK = active.ForceRebuild3(False)
         LogLine "RETRY REBUILD", active.GetTitle & " | result=" & CStr(rebuildOK)
+        If CLng(rebuildOK) = 0 Then Err.Raise 5, , "Retry rebuild failed for configuration " & cfg
     End If
-    phase = "STEP SaveAs"
+    phase = "Verify captured configuration"
     active.ClearSelection2 True
+    VerifyExportConfiguration doc, cfg
+    phase = "STEP SaveAs"
     clicked = 0
     beforeDeclined = declined
     timer = SetTimer(0, 0, 200, AddressOf TimerProc)
@@ -385,6 +394,33 @@ FailedAttempt:
              " | activation=" & a & " | save error=" & e & " | save warning=" & w
     StopMonitor
 End Function
+
+Private Function RestoreExportConfiguration(ByVal doc As SldWorks.ModelDoc2, ByVal expected As String) As Boolean
+    Dim actual As String, result As Long
+    actual = doc.ConfigurationManager.ActiveConfiguration.Name
+    If StrComp(actual, expected, vbTextCompare) = 0 Then Exit Function
+
+    LogLine "CONFIGURATION CHANGED", doc.GetTitle & " | expected=" & expected & " | actual=" & actual
+    ' Only restore the configuration captured before activation; never select a different one.
+    result = CLng(doc.ShowConfiguration2(expected))
+    actual = doc.ConfigurationManager.ActiveConfiguration.Name
+    LogLine "CONFIGURATION RESTORE", doc.GetTitle & " | expected=" & expected & " | actual=" & actual & " | raw=" & result
+    If result = 0 Or StrComp(actual, expected, vbTextCompare) <> 0 Then
+        Err.Raise 5, , "Could not restore configuration " & expected & "; active configuration=" & actual & "; return=" & result
+    End If
+    RestoreExportConfiguration = True
+End Function
+
+Private Sub VerifyExportConfiguration(ByVal doc As SldWorks.ModelDoc2, ByVal expected As String)
+    Dim active As SldWorks.ModelDoc2, actual As String
+    Set active = app.ActiveDoc
+    If Not SameDoc(doc, active) Then Err.Raise 5, , "Wrong or missing active document before STEP export."
+    actual = active.ConfigurationManager.ActiveConfiguration.Name
+    If StrComp(actual, expected, vbTextCompare) <> 0 Then
+        Err.Raise 5, , "Configuration changed before STEP export; expected=" & expected & "; actual=" & actual
+    End If
+    LogLine "CONFIGURATION VERIFIED", active.GetTitle & " | configuration=" & actual
+End Sub
 
 Private Function StepCheck(ByVal fileName As String) As String
     Dim n As Integer, length As Long, sample As Long, opened As Boolean
