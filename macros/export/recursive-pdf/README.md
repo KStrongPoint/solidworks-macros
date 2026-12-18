@@ -1,6 +1,6 @@
 # Recursive PDF and DXF Export
 
-Test release 0.2.1-beta (2026-12-18). SOLIDWORKS VBA7 (64-bit).
+Test release 0.2.2-beta (2026-12-18). SOLIDWORKS VBA7 (64-bit).
 
 ## Run
 
@@ -15,7 +15,7 @@ Test release 0.2.1-beta (2026-12-18). SOLIDWORKS VBA7 (64-bit).
 - Scans native weld symbols on every associated drawing. Parts remain Parts. Assemblies are classified as weldments when model properties qualify or native drawing weld symbols are found.
 - Every sheet is inspected for draft-quality views. Draft views are converted to High Quality, preserving their effective display mode and shaded-edge setting where applicable. If quality cannot be verified, that drawing fails before export.
 - Drawings opened by the macro are opened silently/read-only and closed without saving. Already-open drawings that have only High Quality views can be exported, and their original sheet is restored. Already-open drawings needing conversion or whose view quality cannot be verified block the run during preflight. No files are exported until they are closed and the macro is rerun. A drawing newly opened by the user after preflight that needs conversion is logged as a failure and skipped without a prompt. SOLIDWORKS does not support reversing a precision conversion, so this protects in-memory user edits. No native SOLIDWORKS files are saved.
-- PDF export uses the documented all-sheet default of SaveAs with no ExportData object. DXF uses active-sheet-only export and one explicit activation per sheet. The macro temporarily sets the DXF active-sheet and mapping-dialog settings, then restores them. Other DXF export preferences (including mapping, scale, units, and version) are inherited from SOLIDWORKS. These DXFs are drawing-sheet exports, not sheet-metal flat patterns.
+- PDF export uses the documented all-sheet default of SaveAs with no ExportData object. Quality checks use GetViews across all sheets without activation. DXF switches sheets only when needed and confirms the current sheet name before saving. A mismatch skips that DXF and logs the error. The same check restores the original sheet of a previously open drawing. The macro temporarily sets the DXF active-sheet and mapping-dialog settings, then restores them. Other DXF export preferences (including mapping, scale, units, and version) are inherited from SOLIDWORKS. These DXFs are drawing-sheet exports, not sheet-metal flat patterns.
 
 ## Compatible output
 
@@ -34,6 +34,9 @@ Multi-sheet example: one `PHND-081407 - 20261218.PDF`, with `PHND-081407 - Sheet
 Each output is staged, checked for basic format markers and moved to the destination without overwriting. PDFs and DXFs are validated and published independently; a failure in one format does not prevent attempting the other. A cancellation or error can leave partial results and staged recovery files. The macro does not display interactive prompts during the export loop; it presents a preflight notice only when blocked, or a single completion summary otherwise. Silent SOLIDWORKS calls reduce native dialogs, but unexpected host dialogs remain a runtime-test item. Structural checks do not verify geometric accuracy, PDF page count, or DXF scale. Check warnings before releasing files.
 
 ## Beta test checklist
+
+- Repeat the 0.2.1-beta test where all 59 drawings failed before saving. Check QUALITY SHEET, HIGH QUALITY, SAVE PDF, DXF SHEET and SAVE DXF entries. Compare the PDF count with successfully processed drawings and DXF count with their combined sheet count.
+- Start a multi-sheet drawing on its second sheet. Verify the correct sheet contents in each DXF, the already-active case on a single-sheet drawing, and restoration of the original sheet. A failed switch must never save the previous sheet under another name.
 
 - Compile in SOLIDWORKS VBA. Re-run the assembly from the 0.1.1-beta test (59 drawings opened; all failed during SetSheets). Confirm PDFs now publish and DXFs publish separately, with all candidate outcomes logged.
 - Open a drawing with several sheets, including a draft view on a non-active sheet. Close it and run the macro. Confirm the PDF contains every sheet, DXFs contain one sheet each, and visible geometry is high quality. Compare native drawing timestamps and display settings after reopening.
