@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.5-beta (2026-12-18)
+
+- Rename the reserved VBA identifier `local` to `directComp` in both containing-assembly BOM lookup functions, correcting the syntax error in 0.2.4-beta.
+- No change to skip rules, BOM diagnostics or export behavior. SOLIDWORKS compilation and runtime verification pending.
+
 ## 0.2.4-beta (2026-12-18)
 
 - Skip promoted assembly occurrences after traversing eligible descendants, using the referenced configuration's BOM display property.
