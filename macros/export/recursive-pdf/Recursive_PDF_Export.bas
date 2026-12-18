@@ -1,7 +1,7 @@
-Attribute VB_Name = "RecursivePDFDXFExportV022"
+Attribute VB_Name = "RecursivePDFDXFExportV023"
 Option Explicit
 
-' SOLIDWORKS VBA7 (64-bit) | 0.2.2-beta
+' SOLIDWORKS VBA7 (64-bit) | 0.2.3-beta
 ' Export PDF and DXF; never save native CAD documents or modify STEP files.
 Private Declare PtrSafe Function GetForegroundWindow Lib "user32.dll" () As LongPtr
 Private Declare PtrSafe Function GetAsyncKeyState Lib "user32.dll" (ByVal key As Long) As Integer
@@ -22,7 +22,25 @@ Private Declare PtrSafe Function CoCreateInstance Lib "ole32.dll" (ByRef clsid A
 Private Declare PtrSafe Sub CoTaskMemFree Lib "ole32.dll" (ByVal ptr As LongPtr)
 Private Declare PtrSafe Function DispCallFunc Lib "oleaut32.dll" (ByVal instance As LongPtr, ByVal offset As LongPtr, ByVal convention As Long, ByVal returnType As Integer, ByVal argc As Long, ByVal argTypes As LongPtr, ByVal argPointers As LongPtr, ByRef result As Variant) As Long
 Private Declare PtrSafe Function lstrlenW Lib "kernel32.dll" (ByVal value As LongPtr) As Long
+Private Declare PtrSafe Function DialogBoxIndirectParamW Lib "user32" (ByVal hInst As LongPtr, ByRef tpl As Integer, ByVal owner As LongPtr, ByVal callback As LongPtr, ByVal param As LongPtr) As LongPtr
+Private Declare PtrSafe Function EndDialog Lib "user32" (ByVal h As LongPtr, ByVal result As LongPtr) As Long
+Private Declare PtrSafe Function SetWindowTextW Lib "user32" (ByVal h As LongPtr, ByVal txt As LongPtr) As Long
+Private Declare PtrSafe Function GetClientRect Lib "user32" (ByVal h As LongPtr, ByRef rect As Long) As Long
+Private Declare PtrSafe Function CreateWindowExW Lib "user32" (ByVal ex As Long, ByVal cls As LongPtr, ByVal txt As LongPtr, ByVal style As Long, ByVal x As Long, ByVal y As Long, ByVal cx As Long, ByVal cy As Long, ByVal parent As LongPtr, ByVal id As LongPtr, ByVal inst As LongPtr, ByVal param As LongPtr) As LongPtr
+Private Declare PtrSafe Function GetDlgItem Lib "user32" (ByVal h As LongPtr, ByVal id As Long) As LongPtr
+Private Declare PtrSafe Function OpenClipboard Lib "user32" (ByVal h As LongPtr) As Long
+Private Declare PtrSafe Function EmptyClipboard Lib "user32" () As Long
+Private Declare PtrSafe Function CloseClipboard Lib "user32" () As Long
+Private Declare PtrSafe Function SetClipboardData Lib "user32" (ByVal fmt As Long, ByVal mem As LongPtr) As LongPtr
+Private Declare PtrSafe Function GlobalAlloc Lib "kernel32" (ByVal flags As Long, ByVal bytes As LongPtr) As LongPtr
+Private Declare PtrSafe Function GlobalLock Lib "kernel32" (ByVal mem As LongPtr) As LongPtr
+Private Declare PtrSafe Function GlobalUnlock Lib "kernel32" (ByVal mem As LongPtr) As Long
+Private Declare PtrSafe Function GlobalFree Lib "kernel32" (ByVal mem As LongPtr) As LongPtr
 Private pickerIssue As String
+Private missingParts As Collection, missingAssemblies As Collection
+Private reportDisplayText As String, missingClipboardText As String
+Private toolboxSkipped As Long, excludedSkipped As Long, envelopeSkipped As Long
+Private virtualPartsSkipped As Long, virtualAssembliesSkipped As Long, unsavedSkipped As Long
 
 Private Const SUPPORT_NOTE As String = "Please notify Kasey Groen of any issues with this macro."
 Private app As SldWorks.SldWorks
@@ -31,18 +49,20 @@ Private queue As Collection
 Private destination As String, stage As String, reportPath As String, stamp As String
 Private cancelRequested As Boolean
 Private exported As Long, dxfExported As Long, failed As Long, missing As Long, duplicates As Long
-Private suppressed As Long, virtualSkipped As Long, warnings As Long, collisions As Long
+Private suppressed As Long, warnings As Long, collisions As Long
 
 Public Sub main()
     Dim root As SldWorks.ModelDoc2, assembly As SldWorks.AssemblyDoc
     Dim cfg As SldWorks.Configuration, rootComp As SldWorks.Component2
     Dim item As Variant, folderName As Variant, e As Long, active As SldWorks.ModelDoc2
     Dim summary As String, detail As String, p As String
-    Dim preflightCount As Long, preflightList As String
+    Dim preflightCount As Long, preflightList As String, missingReport As String, line As Variant
     On Error GoTo Fatal
     Set report = Nothing: stage = "": reportPath = ""
     exported = 0: dxfExported = 0: failed = 0: missing = 0: duplicates = 0
-    suppressed = 0: virtualSkipped = 0: warnings = 0: collisions = 0
+    suppressed = 0: virtualPartsSkipped = 0: virtualAssembliesSkipped = 0: unsavedSkipped = 0
+    toolboxSkipped = 0: excludedSkipped = 0: envelopeSkipped = 0: warnings = 0: collisions = 0
+    Set missingParts = New Collection: Set missingAssemblies = New Collection
     cancelRequested = False
     Set app = Application.SldWorks
     Set root = app.ActiveDoc
@@ -65,7 +85,7 @@ Public Sub main()
     p = fs.BuildPath(destination, "PDF and DXF Export Log - " & Format$(Now, "yyyymmdd_hhnnss") & ".txt")
     reportPath = AvailablePath(p)
     Set report = fs.CreateTextFile(reportPath, False, True)
-    LogLine "START", "Version 0.2.2-beta | " & root.GetPathName & " | destination=" & destination
+    LogLine "START", "Version 0.2.3-beta | " & root.GetPathName & " | destination=" & destination
     If Len(pickerIssue) > 0 Then LogLine "FOLDER PICKER FALLBACK", pickerIssue
     LogLine "OPTIONS", "Weld symbols=always | High Quality views | PDF=all sheets | DXF=one file per sheet"
     LogLine "SUPPORT", SUPPORT_NOTE
@@ -81,7 +101,7 @@ Public Sub main()
     Set seenModels = CreateObject("Scripting.Dictionary"): seenModels.CompareMode = vbTextCompare
     Set seenDrawings = CreateObject("Scripting.Dictionary"): seenDrawings.CompareMode = vbTextCompare
     AddModel root.GetPathName, root
-    CollectChildren rootComp
+    CollectChildren rootComp, cfg.Name
     LogLine "QUEUE", CStr(queue.Count) & " unique associated drawing(s)."
     If CancelPending() Then GoTo Finish
     preflightCount = PreflightOpenDrawings(preflightList)
@@ -133,7 +153,12 @@ Finish:
         "Failures: " & failed & vbCrLf & "Warnings: " & warnings & vbCrLf & _
         "Duplicate occurrences/drawings: " & duplicates & vbCrLf & _
         "Suppressed occurrences: " & suppressed & vbCrLf & _
-        "Virtual/unsaved occurrences: " & virtualSkipped & vbCrLf & _
+        "Toolbox occurrences: " & toolboxSkipped & vbCrLf & _
+        "BOM-excluded part occurrences: " & excludedSkipped & vbCrLf & _
+        "Envelope occurrences: " & envelopeSkipped & vbCrLf & _
+        "Virtual parts: " & virtualPartsSkipped & vbCrLf & _
+        "Virtual assemblies: " & virtualAssembliesSkipped & vbCrLf & _
+        "Unsaved occurrences: " & unsavedSkipped & vbCrLf & _
         "Renamed to preserve prior exports: " & collisions
     If cancelRequested Then
         summary = "CANCELLED - previously published files retained." & vbCrLf & summary
@@ -141,6 +166,12 @@ Finish:
         summary = "PREFLIGHT STOPPED - no exports started. " & preflightCount & " open drawing(s) require closure." & vbCrLf & summary
     End If
     If Len(detail) > 0 Then summary = summary & vbCrLf & detail
+    If missing > 0 Then
+        missingReport = BuildMissingReport()
+        For Each line In Split(missingReport, vbCrLf)
+            If Len(CStr(line)) > 0 Then LogLine "MISSING REPORT", CStr(line)
+        Next line
+    End If
     LogLine "SUMMARY", Replace(summary, vbCrLf, " | ")
     If Not report Is Nothing Then report.Close
     Set report = Nothing
@@ -152,6 +183,8 @@ Finish:
             "This protects drawings from irreversible in-memory quality changes." & vbCrLf & _
             "See the complete list in " & fs.GetFileName(reportPath) & "." & vbCrLf & SUPPORT_NOTE, _
             vbExclamation, "PDF and DXF Export - Preflight"
+    ElseIf missing > 0 Then
+        ShowCompletionReport summary, missingReport
     Else
         MsgBox summary & vbCrLf & vbCrLf & SUPPORT_NOTE, vbInformation, "Recursive PDF and DXF Export"
     End If
@@ -213,19 +246,20 @@ Unverified:
     OpenDrawingBlockReason = "Cannot verify open drawing quality: " & Err.Description
 End Function
 
-Private Sub CollectChildren(ByVal parent As SldWorks.Component2)
+Private Sub CollectChildren(ByVal parent As SldWorks.Component2, ByVal parentConfig As String)
     Dim children As Variant, c As SldWorks.Component2, i As Long
     children = parent.GetChildren
     If Not IsArray(children) Then Exit Sub
     For i = LBound(children) To UBound(children)
         If CancelPending() Then Exit For
         Set c = children(i)
-        CollectComponent c
-    Next
+        CollectComponent c, parentConfig
+    Next i
 End Sub
 
-Private Sub CollectComponent(ByVal c As SldWorks.Component2)
+Private Sub CollectComponent(ByVal c As SldWorks.Component2, ByVal parentConfig As String)
     Dim p As String, detail As String, doc As SldWorks.ModelDoc2
+    Dim kind As Long
     On Error GoTo BadComponent
     detail = c.Name2
     If c.IsSuppressed Then
@@ -233,22 +267,68 @@ Private Sub CollectComponent(ByVal c As SldWorks.Component2)
         LogLine "SKIP SUPPRESSED", detail
         Exit Sub
     End If
-    ' Always traverse children, even if the parent itself is virtual or duplicated.
-    CollectChildren c
-    If CancelPending() Then Exit Sub
-    p = c.GetPathName
-    If c.IsVirtual Or Len(p) = 0 Then
-        virtualSkipped = virtualSkipped + 1
-        LogLine "SKIP VIRTUAL/UNSAVED", detail
+    If c.IsEnvelope Then
+        envelopeSkipped = envelopeSkipped + 1
+        LogLine "SKIP ENVELOPE", detail & " | subtree excluded"
         Exit Sub
     End If
+    p = c.GetPathName
     Set doc = c.GetModelDoc2
+    If doc Is Nothing Then Err.Raise 5, , "Component model unavailable for eligibility checks."
+    kind = doc.GetType
+    If kind <> swDocPART And kind <> swDocASSEMBLY Then Err.Raise 5, , "Unsupported component type."
+    If kind = swDocPART Then
+        If doc.Extension.ToolboxPartType <> 0 Then
+            toolboxSkipped = toolboxSkipped + 1
+            LogLine "SKIP TOOLBOX", detail & " | " & p
+            Exit Sub
+        End If
+    End If
+    If c.IsVirtual Then
+        If kind = swDocASSEMBLY Then
+            virtualAssembliesSkipped = virtualAssembliesSkipped + 1
+            LogLine "SKIP VIRTUAL ASSEMBLY", detail & " | traverse children"
+            CollectChildren c, c.ReferencedConfiguration
+        Else
+            virtualPartsSkipped = virtualPartsSkipped + 1
+            LogLine "SKIP VIRTUAL PART", detail
+        End If
+        Exit Sub
+    End If
+    If kind = swDocPART Then
+        If ExcludedInParentBOM(c, parentConfig) Then
+            excludedSkipped = excludedSkipped + 1
+            LogLine "SKIP BOM EXCLUDED PART", detail & " | parent config=" & parentConfig & " | " & p
+            Exit Sub
+        End If
+    Else
+        ' Check each assembly occurrence's children, even if its model was already seen.
+        CollectChildren c, c.ReferencedConfiguration
+        If CancelPending() Then Exit Sub
+    End If
+    If Len(p) = 0 Then
+        unsavedSkipped = unsavedSkipped + 1
+        LogLine "SKIP UNSAVED", detail
+        Exit Sub
+    End If
     AddModel p, doc
     Exit Sub
 BadComponent:
     failed = failed + 1
     LogLine "COLLECT FAILED", detail & " | " & p & " | VBA " & Err.Number & ": " & Err.Description
 End Sub
+
+Private Function ExcludedInParentBOM(ByVal c As SldWorks.Component2, ByVal parentConfig As String) As Boolean
+    Dim names(0 To 0) As String, configNames As Variant, flags As Variant
+    If Len(parentConfig) = 0 Then Err.Raise 5, , "Cannot identify parent assembly configuration for BOM check."
+    names(0) = parentConfig
+    configNames = names
+    flags = c.GetExcludeFromBOM2(swSpecifyConfiguration, configNames)
+    If Not IsArray(flags) Then Err.Raise 5, , "BOM exclusion status unavailable for parent configuration " & parentConfig
+    If UBound(flags) <> LBound(flags) Then Err.Raise 5, , "Unexpected BOM exclusion result."
+    If IsNull(flags(LBound(flags))) Or IsEmpty(flags(LBound(flags))) Then Err.Raise 5, , "BOM exclusion status is unknown."
+    ExcludedInParentBOM = (CLng(flags(LBound(flags))) <> 0)
+End Function
 
 Private Sub AddModel(ByVal modelPath As String, ByVal doc As SldWorks.ModelDoc2)
     Dim drawingPath As String, category As String, reason As String
@@ -268,6 +348,12 @@ Private Sub AddModel(ByVal modelPath As String, ByVal doc As SldWorks.ModelDoc2)
         Exit Sub
     End If
     If Not fs.FileExists(drawingPath) Then
+        seenDrawings.Add drawingPath, modelPath
+        If ext = "sldprt" Then
+            missingParts.Add Array(modelPath, drawingPath)
+        Else
+            missingAssemblies.Add Array(modelPath, drawingPath)
+        End If
         missing = missing + 1
         LogLine "DRAWING MISSING", drawingPath & " | model=" & modelPath
         Exit Sub
@@ -296,7 +382,7 @@ End Sub
 Private Sub ExportDrawing(ByVal drawingPath As String, ByVal category As String, ByVal reason As String)
     Dim doc As SldWorks.ModelDoc2, active As SldWorks.ModelDoc2, drawing As SldWorks.DrawingDoc
     Dim sheetNames As Variant, originalSheet As String, currentSheet As SldWorks.Sheet
-    Dim i As Long, outputStem As String, outputFolder As String, sheetStem As String
+    Dim i As Long, outputStem As String, outputFolder As String, sheetSuffix As String
     Dim previousMulti As Long, previousNoMap As Boolean, preferencesCaptured As Boolean
     Dim foundWeld As Boolean, detail As String
     Dim openedHere As Boolean, title As String, e As Long, w As Long
@@ -354,11 +440,11 @@ Private Sub ExportDrawing(ByVal drawingPath As String, ByVal category As String,
     If CLng(app.GetUserPreferenceToggle(swDXFDontShowMap)) = 0 Then Err.Raise 5, , "DXF mapping dialog setting did not apply."
     For i = LBound(sheetNames) To UBound(sheetNames)
         If CancelPending() Then Exit For
-        sheetStem = outputStem
+        sheetSuffix = ""
         If UBound(sheetNames) > LBound(sheetNames) Then
-            sheetStem = outputStem & " - Sheet " & Format$(i - LBound(sheetNames) + 1, "00")
+            sheetSuffix = " - Sheet " & Format$(i - LBound(sheetNames) + 1, "00")
         End If
-        ExportDxfSheet drawing, doc, drawingPath, outputFolder, sheetStem, CStr(sheetNames(i))
+        ExportDxfSheet drawing, doc, drawingPath, outputFolder, outputStem, CStr(sheetNames(i)), sheetSuffix
     Next i
     GoTo Cleanup
 BadDrawing:
@@ -472,12 +558,12 @@ CheckFailed:
 End Function
 
 Private Sub ExportDxfSheet(ByVal drawing As SldWorks.DrawingDoc, ByVal doc As SldWorks.ModelDoc2, _
-    ByVal drawingPath As String, ByVal outputFolder As String, ByVal outputStem As String, ByVal sheetName As String)
+    ByVal drawingPath As String, ByVal outputFolder As String, ByVal outputStem As String, ByVal sheetName As String, ByVal sheetSuffix As String)
     Dim detail As String
     On Error GoTo FailedSheet
     If Not VerifySheet(drawing, drawingPath, sheetName, "DXF") Then Err.Raise 5, , "Requested sheet was not confirmed. DXF skipped."
     If CancelPending() Then Exit Sub
-    ExportOutput doc, drawingPath, outputFolder, outputStem, "DXF", sheetName
+    ExportOutput doc, drawingPath, outputFolder, outputStem, "DXF", sheetName, sheetSuffix
     Exit Sub
 FailedSheet:
     detail = Err.Description
@@ -486,12 +572,12 @@ FailedSheet:
 End Sub
 
 Private Sub ExportOutput(ByVal doc As SldWorks.ModelDoc2, ByVal drawingPath As String, _
-    ByVal outputFolder As String, ByVal outputStem As String, ByVal ext As String, ByVal sheetName As String)
+    ByVal outputFolder As String, ByVal outputStem As String, ByVal ext As String, ByVal sheetName As String, Optional ByVal sheetSuffix As String = "")
     Dim target As String, temp As String, datedStem As String, n As Long, e As Long, w As Long, ok As Boolean
     Dim detail As String
     On Error GoTo FailedOutput
     If CancelPending() Then Exit Sub
-    datedStem = outputStem & " - " & stamp
+    datedStem = outputStem & " - " & stamp & sheetSuffix
     target = fs.BuildPath(outputFolder, datedStem & "." & ext)
     Do While fs.FileExists(target) Or fs.FolderExists(target)
         n = n + 1
@@ -838,4 +924,98 @@ Private Function VTableCall(ByVal instance As LongPtr, ByVal slot As Long, Param
     hr = DispCallFunc(instance, CLngPtr(slot) * 8, 4, 3, n, typePtr, argPtr, result)
     RequireHR hr, "DispCallFunc"
     VTableCall = CLng(result)
+End Function
+
+
+Private Function BuildMissingReport() As String
+    Dim item As Variant, result As String
+    result = "MISSING DRAWINGS (" & missing & ")" & vbCrLf & vbCrLf
+    result = result & "ASSEMBLIES (" & missingAssemblies.Count & ")" & vbCrLf
+    If missingAssemblies.Count = 0 Then result = result & "(None)" & vbCrLf
+    For Each item In missingAssemblies
+        result = result & fs.GetFileName(CStr(item(0))) & vbCrLf
+    Next item
+    result = result & vbCrLf & "PARTS (" & missingParts.Count & ")" & vbCrLf
+    If missingParts.Count = 0 Then result = result & "(None)" & vbCrLf
+    For Each item In missingParts
+        result = result & fs.GetFileName(CStr(item(0))) & vbCrLf
+    Next item
+    BuildMissingReport = result
+End Function
+
+Private Sub ShowCompletionReport(ByVal summary As String, ByVal missingReport As String)
+    Dim tpl(0 To 11) As Integer, result As LongPtr
+    On Error GoTo Fallback
+    ' DLGTEMPLATE: modal centered dialog, caption and system menu.
+    tpl(0) = &H801: tpl(1) = &H80C8: tpl(7) = 380: tpl(8) = 260
+    missingClipboardText = missingReport
+    reportDisplayText = summary & vbCrLf & vbCrLf & SUPPORT_NOTE & vbCrLf & vbCrLf & missingReport
+    result = DialogBoxIndirectParamW(0, tpl(0), GetActiveWindow(), AddressOf CompletionDialogProc, 0)
+    If result = 1 Then Exit Sub
+Fallback:
+    ' The log also contains the complete grouped list if the native dialog is unavailable.
+    On Error Resume Next
+    MsgBox summary & vbCrLf & vbCrLf & "The full missing-drawing list is in the export log." & vbCrLf & SUPPORT_NOTE, vbInformation, "PDF and DXF Export"
+    If Len(reportPath) > 0 Then Shell "notepad.exe " & Chr$(34) & reportPath & Chr$(34), vbNormalFocus
+End Sub
+
+Public Function CompletionDialogProc(ByVal h As LongPtr, ByVal msg As Long, ByVal wp As LongPtr, ByVal lp As LongPtr) As LongPtr
+    Dim bounds(0 To 3) As Long, child As LongPtr, buttonId As Long
+    On Error GoTo Unavailable
+    Select Case msg
+        Case &H110
+            SetWindowTextW h, StrPtr("PDF and DXF Export - Completion Report")
+            If GetClientRect(h, bounds(0)) = 0 Then GoTo Unavailable
+            child = CreateWindowExW(&H200, StrPtr("EDIT"), StrPtr(reportDisplayText), &H50210844, 8, 8, bounds(2) - 16, bounds(3) - 52, h, 10, 0, 0)
+            If child = 0 Then GoTo Unavailable
+            child = CreateWindowExW(0, StrPtr("BUTTON"), StrPtr("Copy missing list"), &H50010000, 8, bounds(3) - 38, 160, 30, h, 20, 0, 0)
+            If child = 0 Then GoTo Unavailable
+            child = CreateWindowExW(0, StrPtr("BUTTON"), StrPtr("OK"), &H50010001, bounds(2) - 98, bounds(3) - 38, 90, 30, h, 1, 0, 0)
+            If child = 0 Then GoTo Unavailable
+            CompletionDialogProc = 1
+        Case &H10
+            EndDialog h, 1
+            CompletionDialogProc = 1
+        Case &H111
+            buttonId = CLng(wp And &HFFFF&)
+            If buttonId = 1 Or buttonId = 2 Then
+                EndDialog h, 1
+                CompletionDialogProc = 1
+            ElseIf buttonId = 20 Then
+                child = GetDlgItem(h, 20)
+                If CopyUnicodeText(h, missingClipboardText) Then
+                    SetWindowTextW child, StrPtr("Copied")
+                Else
+                    SetWindowTextW child, StrPtr("Copy failed - retry")
+                End If
+                CompletionDialogProc = 1
+            End If
+    End Select
+    Exit Function
+Unavailable:
+    EndDialog h, 0
+End Function
+
+Private Function CopyUnicodeText(ByVal owner As LongPtr, ByVal value As String) As Boolean
+    Dim mem As LongPtr, ptr As LongPtr, size As LongPtr, opened As Boolean
+    On Error GoTo Cleanup
+    size = CLngPtr(LenB(value)) + 2
+    mem = GlobalAlloc(&H42, size)
+    If mem = 0 Then GoTo Cleanup
+    ptr = GlobalLock(mem)
+    If ptr = 0 Then GoTo Cleanup
+    If LenB(value) > 0 Then CopyMemory ByVal ptr, ByVal StrPtr(value), CLngPtr(LenB(value))
+    GlobalUnlock mem
+    ptr = 0
+    If OpenClipboard(owner) = 0 Then GoTo Cleanup
+    opened = True
+    If EmptyClipboard() = 0 Then GoTo Cleanup
+    If SetClipboardData(13, mem) = 0 Then GoTo Cleanup
+    mem = 0 ' The clipboard owns the memory after successful transfer.
+    CopyUnicodeText = True
+Cleanup:
+    On Error Resume Next
+    If opened Then CloseClipboard
+    If ptr <> 0 Then GlobalUnlock mem
+    If mem <> 0 Then GlobalFree mem
 End Function
