@@ -1,7 +1,7 @@
-Attribute VB_Name = "RecursivePDFDXFExportV021"
+Attribute VB_Name = "RecursivePDFDXFExportV022"
 Option Explicit
 
-' SOLIDWORKS VBA7 (64-bit) | 0.2.1-beta
+' SOLIDWORKS VBA7 (64-bit) | 0.2.2-beta
 ' Export PDF and DXF; never save native CAD documents or modify STEP files.
 Private Declare PtrSafe Function GetForegroundWindow Lib "user32.dll" () As LongPtr
 Private Declare PtrSafe Function GetAsyncKeyState Lib "user32.dll" (ByVal key As Long) As Integer
@@ -65,7 +65,7 @@ Public Sub main()
     p = fs.BuildPath(destination, "PDF and DXF Export Log - " & Format$(Now, "yyyymmdd_hhnnss") & ".txt")
     reportPath = AvailablePath(p)
     Set report = fs.CreateTextFile(reportPath, False, True)
-    LogLine "START", "Version 0.2.1-beta | " & root.GetPathName & " | destination=" & destination
+    LogLine "START", "Version 0.2.2-beta | " & root.GetPathName & " | destination=" & destination
     If Len(pickerIssue) > 0 Then LogLine "FOLDER PICKER FALLBACK", pickerIssue
     LogLine "OPTIONS", "Weld symbols=always | High Quality views | PDF=all sheets | DXF=one file per sheet"
     LogLine "SUPPORT", SUPPORT_NOTE
@@ -348,10 +348,10 @@ Private Sub ExportDrawing(ByVal drawingPath As String, ByVal category As String,
     previousMulti = app.GetUserPreferenceIntegerValue(swDxfMultiSheetOption)
     previousNoMap = app.GetUserPreferenceToggle(swDXFDontShowMap)
     preferencesCaptured = True
-    If Not app.SetUserPreferenceIntegerValue(swDxfMultiSheetOption, swDxfActiveSheetOnly) Then Err.Raise 5, , "Cannot set active-sheet-only DXF preference."
+    app.SetUserPreferenceIntegerValue swDxfMultiSheetOption, swDxfActiveSheetOnly
     If app.GetUserPreferenceIntegerValue(swDxfMultiSheetOption) <> swDxfActiveSheetOnly Then Err.Raise 5, , "DXF sheet setting did not apply."
     app.SetUserPreferenceToggle swDXFDontShowMap, True
-    If Not app.GetUserPreferenceToggle(swDXFDontShowMap) Then Err.Raise 5, , "DXF mapping dialog setting did not apply."
+    If CLng(app.GetUserPreferenceToggle(swDXFDontShowMap)) = 0 Then Err.Raise 5, , "DXF mapping dialog setting did not apply."
     For i = LBound(sheetNames) To UBound(sheetNames)
         If CancelPending() Then Exit For
         sheetStem = outputStem
@@ -372,7 +372,7 @@ Cleanup:
     If Not openedHere And Len(originalSheet) > 0 Then
         On Error Resume Next
         Err.Clear
-        If Not drawing.ActivateSheet(originalSheet) Or Err.Number <> 0 Then
+        If Not VerifySheet(drawing, drawingPath, originalSheet, "RESTORE") Then
             warnings = warnings + 1
             LogLine "RESTORE WARNING", drawingPath & " | original sheet=" & originalSheet
         End If
@@ -394,16 +394,25 @@ End Sub
 
 Private Sub EnsureHighQuality(ByVal drawing As SldWorks.DrawingDoc, _
     ByVal sheetNames As Variant, ByVal openedHere As Boolean, ByVal drawingPath As String)
-    Dim i As Long, view As SldWorks.View, converted As Long, count As Long
-    Dim mode As Long, edges As Boolean
-    For i = LBound(sheetNames) To UBound(sheetNames)
+    Dim i As Long, j As Long, view As SldWorks.View, sheetView As SldWorks.View
+    Dim mode As Long, edges As Boolean, converted As Long, count As Long, result As Long
+    Dim sheets As Variant, views As Variant, expected As Long
+    expected = UBound(sheetNames) - LBound(sheetNames) + 1
+    sheets = drawing.GetViews
+    If Not IsArray(sheets) Then Err.Raise 5, , "No sheets returned by GetViews."
+    If expected < 1 Or UBound(sheets) - LBound(sheets) + 1 <> expected Then Err.Raise 5, , "Incomplete sheet list during quality check."
+    For i = LBound(sheets) To UBound(sheets)
         If CancelPending() Then Exit Sub
-        If Not drawing.ActivateSheet(CStr(sheetNames(i))) Then Err.Raise 5, , "Cannot activate sheet for quality check."
-        Set view = drawing.GetFirstView
-        If view Is Nothing Then Err.Raise 5, , "Cannot read sheet view."
-        Set view = view.GetNextView
-        Do While Not view Is Nothing
+        views = sheets(i)
+        If Not IsArray(views) Then Err.Raise 5, , "Cannot enumerate views for sheet group " & i
+        ' GetViews order can differ from GetSheetNames. Each group starts with its sheet.
+        Set sheetView = views(LBound(views))
+        If sheetView Is Nothing Then Err.Raise 5, , "Missing sheet view in group " & i
+        LogLine "QUALITY SHEET", drawingPath & " | sheet=" & sheetView.Name & " | views=" & (UBound(views) - LBound(views))
+        For j = LBound(views) + 1 To UBound(views)
             If CancelPending() Then Exit Sub
+            Set view = views(j)
+            If view Is Nothing Then Err.Raise 5, , "Unreadable model view on " & sheetView.Name
             count = count + 1
             If IsDraftView(view) Then
                 ' Precision conversion cannot be undone in memory. Protect user-owned open drawings.
@@ -416,12 +425,13 @@ Private Sub EnsureHighQuality(ByVal drawing As SldWorks.DrawingDoc, _
                     Case swFACETED_HIDDEN: mode = swHIDDEN
                     Case swSHADED_EDGES: mode = swSHADED: edges = True
                 End Select
-                If Not view.SetDisplayMode3(False, mode, False, edges) Then Err.Raise 5, , "Cannot set High Quality: " & view.Name
+                result = CLng(view.SetDisplayMode3(False, mode, False, edges))
+                LogLine "QUALITY CHANGE", drawingPath & " | sheet=" & sheetView.Name & " | view=" & view.Name & " | return=" & result
+                If result = 0 Then Err.Raise 5, , "Cannot set High Quality: " & view.Name
                 If IsDraftView(view) Then Err.Raise 5, , "View remains draft quality: " & view.Name
                 converted = converted + 1
             End If
-            Set view = view.GetNextView
-        Loop
+        Next j
     Next i
     LogLine "HIGH QUALITY", drawingPath & " | views=" & count & " | converted=" & converted
 End Sub
@@ -435,14 +445,37 @@ Private Function IsDraftView(ByVal view As SldWorks.View) As Boolean
     End Select
 End Function
 
+Private Function VerifySheet(ByVal drawing As SldWorks.DrawingDoc, ByVal drawingPath As String, _
+    ByVal requested As String, ByVal purpose As String) As Boolean
+    Dim current As SldWorks.Sheet, priorName As String, actual As String, status As String
+    Dim detail As String
+    On Error GoTo CheckFailed
+    If Len(requested) = 0 Then Err.Raise 5, , "Empty requested sheet name."
+    Set current = drawing.GetCurrentSheet
+    If current Is Nothing Then Err.Raise 5, , "Cannot read current sheet."
+    priorName = current.GetName
+    actual = priorName
+    status = "already active"
+    If StrComp(priorName, requested, vbBinaryCompare) <> 0 Then
+        status = "ActivateSheet return=" & CLng(drawing.ActivateSheet(requested))
+        Set current = drawing.GetCurrentSheet
+        If current Is Nothing Then Err.Raise 5, , "Cannot verify sheet after activation."
+        actual = current.GetName
+    End If
+    LogLine purpose & " SHEET", drawingPath & " | requested=" & requested & " | before=" & priorName & " | " & status & " | actual=" & actual
+    VerifySheet = (StrComp(actual, requested, vbBinaryCompare) = 0)
+    Exit Function
+CheckFailed:
+    detail = "VBA " & Err.Number & ": " & Err.Description
+    On Error Resume Next
+    LogLine purpose & " SHEET ERROR", drawingPath & " | requested=" & requested & " | before=" & priorName & " | " & status & " | " & detail
+End Function
+
 Private Sub ExportDxfSheet(ByVal drawing As SldWorks.DrawingDoc, ByVal doc As SldWorks.ModelDoc2, _
     ByVal drawingPath As String, ByVal outputFolder As String, ByVal outputStem As String, ByVal sheetName As String)
-    Dim detail As String, activeSheet As SldWorks.Sheet
+    Dim detail As String
     On Error GoTo FailedSheet
-    If Not drawing.ActivateSheet(sheetName) Then Err.Raise 5, , "Cannot activate DXF sheet."
-    Set activeSheet = drawing.GetCurrentSheet
-    If activeSheet Is Nothing Then Err.Raise 5, , "Cannot verify active DXF sheet."
-    If StrComp(activeSheet.GetName, sheetName, vbBinaryCompare) <> 0 Then Err.Raise 5, , "Wrong DXF sheet active."
+    If Not VerifySheet(drawing, drawingPath, sheetName, "DXF") Then Err.Raise 5, , "Requested sheet was not confirmed. DXF skipped."
     If CancelPending() Then Exit Sub
     ExportOutput doc, drawingPath, outputFolder, outputStem, "DXF", sheetName
     Exit Sub
@@ -470,8 +503,8 @@ Private Sub ExportOutput(ByVal doc As SldWorks.ModelDoc2, ByVal drawingPath As S
     End If
     temp = fs.BuildPath(stage, fs.GetTempName & "." & ext)
     ok = doc.Extension.SaveAs(temp, swSaveAsCurrentVersion, swSaveAsOptions_Silent, Nothing, e, w)
-    LogLine "SAVE " & ext, drawingPath & " | sheet=" & sheetName & " | return=" & CStr(ok) & " | error=" & e & " | warning=" & w
-    If Not ok Or e <> 0 Then Err.Raise 5, , "SOLIDWORKS " & ext & " export failed."
+    LogLine "SAVE " & ext, drawingPath & " | sheet=" & sheetName & " | return=" & CStr(ok) & " | raw=" & CLng(ok) & " | error=" & e & " | warning=" & w
+    If CLng(ok) = 0 Or e <> 0 Then Err.Raise 5, , "SOLIDWORKS " & ext & " export failed."
     If w <> 0 Then
         warnings = warnings + 1
         LogLine "SAVE WARNING", drawingPath & " | " & ext & " | sheet=" & sheetName & " | code=" & w
@@ -504,7 +537,7 @@ Private Sub RestoreDxfPreferences(ByVal multi As Long, ByVal noMap As Boolean)
     On Error Resume Next
     Err.Clear
     ok = app.SetUserPreferenceIntegerValue(swDxfMultiSheetOption, multi)
-    If Not ok Or Err.Number <> 0 Then
+    If CLng(ok) = 0 Or Err.Number <> 0 Then
         warnings = warnings + 1
         LogLine "RESTORE WARNING", "Unable to restore DXF multi-sheet preference."
     End If
