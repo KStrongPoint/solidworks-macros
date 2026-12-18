@@ -1,6 +1,6 @@
 # Recursive STEP Export
 
-Official Beta 0.1.0-beta. SOLIDWORKS VBA7 (64-bit).
+Official Beta 0.2.0-beta. SOLIDWORKS VBA7 (64-bit).
 
 ## Run
 
@@ -14,15 +14,21 @@ Exports are named `<model name> - YYYYMMDD.STEP`. The macro verifies the STEP he
 
 The macro resolves lightweight components, forces a rebuild, and checks each unique loaded model and active or referenced configuration in the unsuppressed assembly tree. It may temporarily switch configurations and rebuild in memory. It attempts to restore each original configuration. An out-of-date status triggers a rebuild. Remaining SOLIDWORKS What's Wrong warnings or errors, failed rebuilds and inability to inspect a required component stop the batch. There is no separate missing-reference scan. Review the scrollable list and log, correct the issues and rerun. A validation failure before staging leaves only the run log. A late validation failure can leave staged files for inspection. No publication occurs in either case.
 
-Use one writer per destination. Existing names are indexed once per folder when publishing. Only verified replacements qualify for cleanup of the matching English header-only STEP processor log. Other diagnostics and recovery files remain in the staging tree. Please notify Kasey Groen of any issues with this macro.
+Use one writer per destination. Existing names are indexed once per folder when publishing. The weld-symbol checkbox has a short label with the full explanation displayed as separate text in the same visual group. Only verified replacements qualify for cleanup of the matching English header-only STEP processor log. Other diagnostics and recovery files remain in the staging tree. Please notify Kasey Groen of any issues with this macro.
 
 ### Acceptance checklist for SOLIDWORKS
 
-Compile in the VBA editor and use a test destination with copies of earlier exports. Confirm a stale clean assembly rebuilds and succeeds. Introduce a yellow feature warning and red mate error in different nested models, then confirm both appear in the popup and log and existing files remain untouched. Repeat with multiple referenced configurations, a suppressed component and a long list. Check configuration restoration. Test Esc, both drawing settings, same-day and older archives, conflicts and retained diagnostic files. Compare representative STEP geometry and counts to the source assembly.
+Compile in the VBA editor and use a test destination with copies of earlier exports. Confirm a stale clean assembly rebuilds and succeeds. Introduce a yellow feature warning and red mate error in different nested models, then confirm both appear in the popup and log and existing files remain untouched. Check configuration restoration where practical. Test Esc, both drawing settings, same-day and older archives, and retained diagnostic files. Dedicated filename-conflict and multiple-reference-configuration geometry tests are deferred per the project owner. Compare representative STEP geometry and counts to the source assembly.
 
 ### Baseline and verification
 
-The December 18 version 5.6.1 run took 43m45s with drawing checks enabled. It verified 313 parts, 38 assemblies and 37 weldments and archived 388 prior exports with no retries or failures. Staging finished after 42m19s. The folder index targets publication cost. Mandatory validation adds work. No Beta timing or SOLIDWORKS runtime result is available yet. Static checks and independent filename and cleanup simulations do not establish CAD geometry accuracy.
+The December 18 version 5.6.1 run took 43m45s with drawing checks enabled. It verified 313 parts, 38 assemblies and 37 weldments and archived 388 prior exports with no retries or failures. Staging finished after 42m19s. The folder index targets publication cost. Mandatory validation adds work. Beta 0.1.0 passed SOLIDWORKS runtime testing; see the torture-test results below. Static checks and independent filename and cleanup simulations do not establish CAD geometry accuracy.
+
+### Beta torture-test results (2026-12-18)
+
+Five 0.1.0-beta run logs: a red mate error and 130 yellow warnings prevented all exports; an Esc cancellation retained 109 staged files and published none; three completed runs each exported 117 verified files without retries or failures. Same-day repeat archiving and archive collision numbering worked. With drawing checks enabled, three models changed category, exposing three superseded files in Assemblies. ZIP inspection confirmed 120 active files, 231 archived files and 109 staged files from the cancelled run.
+
+0.2.0-beta fixes cross-category archiving. Independent replay of the ZIP filename lists predicts 117 current files after re-export, including when toggling drawing checks in either direction. The original 120 current files would all be archived on the next complete run. This is a filename-level simulation, not a SOLIDWORKS execution. Final runtime check: repeat export in the torture-test destination with drawing inspection enabled, confirm 117 current STEP files and that the three superseded Assemblies files are archived. Confirm the new picker explanation is fully visible. Dedicated same-name source conflict and multiple-reference-configuration geometry tests are deferred by the project owner.
 
 ## Validation
 
@@ -46,13 +52,13 @@ Version 5.2: the supplied SOLIDWORKS test log reported 99 verified exports (83 p
 
 All valid exports are staged separately before final publication. Models with the same output stem in the same destination folder receive " - conflict 01", " - conflict 02", etc. after the date. The final summary warns about conflicts and the log identifies each source and output. No conflict prompt interrupts export.
 
-Once all staged replacements in a filename group verify, prior dated STEP exports for that exact stem in that same category, including earlier conflict-numbered versions, are moved to that category's Archive subfolder. Each archive filename ends in " - OLD"; archive collisions use an additional numerical suffix before OLD. The macro does not archive unrelated files, other categories, or existing archives. If final publication fails, it attempts to return newly installed files to staging and restore prior files from Archive; rollback failures retain the recoverable files and are logged. If any member of a conflict group fails to stage, its prior exports are not touched and verified group members are retained in staging for recovery.
+Once all staged replacements in a publication group verify, prior dated STEP exports for that exact stem, including earlier conflict-numbered versions, are moved to the Archive subfolder of their original category. Parts are checked only against Parts. Assembly documents are checked against both Assemblies and Weldments, so a change of classification does not leave superseded exports in the other folder. Same-stem assembly and weldment candidates in one run are published as one transaction, retaining their respective target folders and any same-folder conflict numbering. Each archive filename ends in " - OLD"; archive collisions use an additional numerical suffix before OLD. The macro does not archive unrelated filenames or existing archives. Earlier exports are identified by filename stem and date, not by stored source path; unrelated historical assembly models sharing the same stem cannot be distinguished. If final publication fails, it attempts to return newly installed files to staging and restore prior files from Archive; rollback failures retain the recoverable files and are logged. If any member of a publication group fails to stage, its prior exports are not touched and verified group members are retained in staging for recovery.
 
 Press Esc while SOLIDWORKS is foregrounded to cancel at a safe boundary. It does not abort an in-progress SOLIDWORKS save or publication transaction. If cancelled during staging, no new files are published or existing exports archived; verified staged files are retained. If cancelled during publication, the current group finishes and remaining staged files are retained. The final summary identifies cancellation and the log identifies the staging directory.
 
 The folder picker, log, failure entries and completion/error message contain the support instruction to notify Kasey Groen of any macro issues. VBA compile-time or host-level crashes cannot be intercepted by macro code.
 
-V5.6.1 checks for valid calendar dates and positive, correctly padded conflict numbers before archiving. If the combined picker fails, the log records the reason. SOLIDWORKS runtime testing is still required for combined dialog and fallback, Esc cancellation before/during export and publication, same-stem conflicts, existing same-date and previous-date files, archive collisions, failures and rollback. Export staging requires additional disk space until publication completes.
+V5.6.1 checks for valid calendar dates and positive, correctly padded conflict numbers before archiving. If the combined picker fails, the log records the reason. The 0.2.0-beta folder picker layout and cross-folder archiving require a SOLIDWORKS regression test. Prior-date archiving and rollback under I/O failure have not been independently demonstrated in Beta runtime tests. Export staging requires additional disk space until publication completes.
 
 ## Optional drawing check (5.5)
 

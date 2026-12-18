@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0-beta (2026-12-18)
+
+- Group the weld-symbol checkbox with separate visible explanatory text in the folder picker; retain the same action button and support notices.
+- Archive superseded assembly STEP files in both Assemblies and Weldments, keeping old files in their original category's Archive folder.
+- Publish same-stem assembly/weldment replacements together so neither can archive a current-run output. Preserve part isolation, verification, rollback and cancellation.
+- Torture-test filename replay: 120 current files become 117 after re-export; both classification toggle directions retain 117. SOLIDWORKS regression testing pending.
+
 ## 0.1.0-beta (2026-12-18)
 
 First official Beta, based on 5.6.1. The new version series starts at 0.1.0-beta.

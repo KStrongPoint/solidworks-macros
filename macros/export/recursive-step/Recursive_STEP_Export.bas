@@ -1,4 +1,4 @@
-Attribute VB_Name = "RecursiveSTEPExportBeta01"
+Attribute VB_Name = "RecursiveSTEPExportBeta02"
 Option Explicit
 
 ' SOLIDWORKS VBA7 (64-bit). Run from a resolved/supported assembly mode.
@@ -105,7 +105,7 @@ Public Sub main()
     Loop
     Set report = fs.CreateTextFile(candidate, False, True)
     reportPath = candidate
-    LogLine "START", "Version 0.1.0-beta | " & root.GetTitle & " | destination=" & folder
+    LogLine "START", "Version 0.2.0-beta | " & root.GetTitle & " | destination=" & folder
     LogLine "SUPPORT", SUPPORT_NOTE
     If Len(pickerIssue) > 0 Then LogLine "FOLDER PICKER FALLBACK", pickerIssue
     LogLine "OPTIONS", "Check drawings for weld symbols=" & CStr(checkDrawings)
@@ -210,7 +210,7 @@ Finish:
         ShowValidation
         Exit Sub
     End If
-    MsgBox summary, IIf(failed > 0 Or drawingsFailed > 0 Or conflictGroups > 0 Or cancelRequested, vbExclamation, vbInformation), "STEP Export V0.1.0-beta"
+    MsgBox summary, IIf(failed > 0 Or drawingsFailed > 0 Or conflictGroups > 0 Or cancelRequested, vbExclamation, vbInformation), "STEP Export V0.2.0-beta"
 End Sub
 
 Private Function PromptDrawingCheck(ByRef enabled As Boolean) As Boolean
@@ -798,6 +798,9 @@ End Function
 
 Private Sub PublishPending()
     Dim key As Variant, exportGroup As Collection, entry As Object, i As Long
+    Dim publicationGroups As Object, publicationGroup As Collection, groupKey As String, member As Variant
+    Set publicationGroups = CreateObject("Scripting.Dictionary")
+    publicationGroups.CompareMode = vbTextCompare
     Set priorIndex = CreateObject("Scripting.Dictionary")
     priorIndex.CompareMode = vbTextCompare
     ' Finalize all names before touching existing exports.
@@ -813,11 +816,29 @@ Private Sub PublishPending()
                 LogLine "CONFLICT", entry("detail") & " | assigned=" & entry("target")
             Next i
         End If
+        ' Parts have a separate filename namespace. Assemblies and Weldments share
+        ' a publication transaction so a same-stem replacement in either folder
+        ' cannot archive another newly published member of the same run.
+        Set entry = exportGroup(1)
+        If StrComp(CStr(entry("folder")), partsFolder, vbTextCompare) = 0 Then
+            groupKey = "PART|" & CStr(entry("stem"))
+        Else
+            groupKey = "ASSEMBLY|" & CStr(entry("stem"))
+        End If
+        If publicationGroups.Exists(groupKey) Then
+            Set publicationGroup = publicationGroups(groupKey)
+        Else
+            Set publicationGroup = New Collection
+            publicationGroups.Add groupKey, publicationGroup
+        End If
+        For Each member In exportGroup
+            publicationGroup.Add member
+        Next member
     Next key
-    For Each key In names.Keys
+    For Each key In publicationGroups.Keys
         If CancelPending() Then Exit For
-        Set exportGroup = names(key)
-        PublishGroup exportGroup
+        Set publicationGroup = publicationGroups(key)
+        PublishGroup publicationGroup
     Next key
 End Sub
 
@@ -839,7 +860,7 @@ Private Sub PublishGroup(ByVal exportGroup As Collection)
         ' Do not replace an ambiguous prior export if any colliding source failed.
         For Each member In exportGroup
             Set entry = member
-            If CBool(entry("ready")) Then RecordFailure "Publish withheld; another source in group failed | " & entry("detail") & " | verified staging=" & entry("temp")
+            If CBool(entry("ready")) Then RecordFailure "Publish withheld; another source in publication group failed | " & entry("detail") & " | verified staging=" & entry("temp")
         Next member
         Exit Sub
     End If
@@ -849,13 +870,14 @@ Private Sub PublishGroup(ByVal exportGroup As Collection)
         check = StepCheck(CStr(entry("temp")))
         If check <> "OK" Then Err.Raise 5, , "Staged verification failed: " & entry("temp") & " | " & check
     Next member
-    Set prior = PriorExports(CStr(first("folder")), CStr(first("stem")))
+    Set prior = PriorPublicationExports(CStr(first("folder")), CStr(first("stem")))
     If CancelPending() Then Exit Sub
     If prior.Count > 0 Then
-        archive = fs.BuildPath(first("folder"), "Archive")
-        If Not fs.FolderExists(archive) Then fs.CreateFolder archive
         For Each item In prior
             source = CStr(item)
+            ' Keep prior exports in the Archive belonging to their original category.
+            archive = fs.BuildPath(fs.GetParentFolderName(source), "Archive")
+            If Not fs.FolderExists(archive) Then fs.CreateFolder archive
             dest = UniqueArchivePath(archive, source)
             Set pair = CreateObject("Scripting.Dictionary")
             pair.Add "source", source
@@ -924,6 +946,26 @@ Rollback:
         If CBool(entry("ready")) Then RecordFailure reason & " | " & entry("detail") & " | stage=" & entry("temp")
     Next member
 End Sub
+
+Private Function PriorPublicationExports(ByVal outputFolder As String, ByVal stem As String) As Collection
+    Dim found As Collection, prior As Collection, item As Variant
+    Set found = New Collection
+    If StrComp(outputFolder, partsFolder, vbTextCompare) = 0 Then
+        Set PriorPublicationExports = PriorExports(partsFolder, stem)
+        Exit Function
+    End If
+    Set prior = PriorExports(assembliesFolder, stem)
+    For Each item In prior
+        found.Add item
+    Next item
+    If Not CancelPending() Then
+        Set prior = PriorExports(weldmentsFolder, stem)
+        For Each item In prior
+            found.Add item
+        Next item
+    End If
+    Set PriorPublicationExports = found
+End Function
 
 Private Function PriorExports(ByVal outputFolder As String, ByVal stem As String) As Collection
     Dim stepItem As Object, found As Collection, idx As Object, existingName As String, splitAt As Long, candidate As String
@@ -1159,13 +1201,18 @@ Private Function NativeFolderPicker(ByRef handled As Boolean) As String
     If customDialog = 0 Then Err.Raise 5, , "Folder dialog customization unavailable."
     labelText = "Check drawings for weld symbols"
     explanation = "Improves weldment classification accuracy for older designs but significantly increases export time."
-    labelText = labelText & ". " & explanation
     Dim runLabel As String
     runLabel = "Select Folder and Run Export"
     RequireHR VTableCall(dialog, 18, CLngPtr(StrPtr(runLabel))), "SetOkButtonLabel"
     cancellation = "Press Esc during export to stop at a safe point."
     support = SUPPORT_NOTE
+    ' Group the short checkbox label and visible explanatory text as one layout unit.
+    Dim groupLabel As String
+    groupLabel = "Weldment classification"
+    RequireHR VTableCall(customDialog, 26, CLng(1000), CLngPtr(StrPtr(groupLabel))), "StartVisualGroup"
     RequireHR VTableCall(customDialog, 8, CLng(1001), CLngPtr(StrPtr(labelText)), CLng(0)), "AddCheckButton"
+    RequireHR VTableCall(customDialog, 11, CLng(1002), CLngPtr(StrPtr(explanation))), "AddText"
+    RequireHR VTableCall(customDialog, 27), "EndVisualGroup"
     RequireHR VTableCall(customDialog, 11, CLng(1003), CLngPtr(StrPtr(cancellation))), "AddText"
     RequireHR VTableCall(customDialog, 11, CLng(1004), CLngPtr(StrPtr(support))), "Add support text"
     hr = VTableCall(dialog, 3, CLngPtr(GetActiveWindow()))
@@ -1210,8 +1257,8 @@ Private Function VTableCall(ByVal instance As LongPtr, ByVal slot As Long, Param
     Dim types() As Integer, pointers() As LongPtr, values() As Variant, result As Variant
     Dim n As Long, i As Long, hr As Long, typePtr As LongPtr, argPtr As LongPtr
     If instance = 0 Then Err.Raise 5, , "Missing Windows dialog interface."
-    If slot = 2 Then
-        n = 0   ' IUnknown::Release takes no arguments.
+    If slot = 2 Or slot = 27 Then
+        n = 0   ' IUnknown::Release and IFileDialogCustomize::EndVisualGroup take no arguments.
     Else
         n = UBound(arguments) + 1
     End If
