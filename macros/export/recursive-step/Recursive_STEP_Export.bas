@@ -1,4 +1,4 @@
-Attribute VB_Name = "RecursiveSTEPExportV51"
+Attribute VB_Name = "RecursiveSTEPExportV52"
 Option Explicit
 
 ' SOLIDWORKS VBA7 (64-bit). Run from a resolved/supported assembly mode.
@@ -20,6 +20,8 @@ Private app As SldWorks.SldWorks
 Private fs As Object, seen As Object, names As Object
 Private queue As Collection, visibleDocs As Collection, virtualDocs As Collection
 Private folder As String, suffix As String, stage As String, reportPath As String
+Private partsFolder As String, assembliesFolder As String
+Private partsStage As String, assembliesStage As String
 Private report As Object
 Private timer As LongPtr, noButton As LongPtr, dialogText As String
 Private clicked As LongPtr, busy As Boolean
@@ -50,6 +52,7 @@ Public Sub main()
     toolboxSkipped = 0: promotedSkipped = 0: virtualSkipped = 0
     suppressedSkipped = 0: duplicateSkipped = 0: virtualExported = 0
     stage = "": reportPath = "": Set report = Nothing
+    partsStage = "": assembliesStage = ""
     stamp = Format$(Now, "yyyymmdd_hhnnss")
     candidate = fs.BuildPath(folder, "STEP Export Log - " & stamp & ".txt")
     i = 1
@@ -59,9 +62,18 @@ Public Sub main()
     Loop
     reportPath = candidate
     Set report = fs.CreateTextFile(reportPath, False, True)
-    LogLine "START", "Version 5.1 | " & root.GetTitle & " | destination=" & folder
+    LogLine "START", "Version 5.2 | " & root.GetTitle & " | destination=" & folder
+    partsFolder = fs.BuildPath(folder, "Parts")
+    assembliesFolder = fs.BuildPath(folder, "Assemblies and Weldments")
+    If Not fs.FolderExists(partsFolder) Then fs.CreateFolder partsFolder
+    If Not fs.FolderExists(assembliesFolder) Then fs.CreateFolder assembliesFolder
+    LogLine "DESTINATIONS", "Parts=" & partsFolder & " | Assemblies=" & assembliesFolder
     stage = fs.BuildPath(folder, "STEP_TEMP_" & fs.GetTempName)
     fs.CreateFolder stage
+    partsStage = fs.BuildPath(stage, "Parts")
+    assembliesStage = fs.BuildPath(stage, "Assemblies and Weldments")
+    fs.CreateFolder partsStage
+    fs.CreateFolder assembliesStage
     docs = app.GetDocuments
     If IsArray(docs) Then
         For i = LBound(docs) To UBound(docs)
@@ -101,6 +113,8 @@ Finish:
               "  Duplicate occurrences: " & duplicateSkipped & vbCrLf & _
               "Warnings declined: " & declined
     If Len(stage) > 0 Then
+        RemoveEmptyStageFolder partsStage
+        RemoveEmptyStageFolder assembliesStage
         If fs.FolderExists(stage) Then
             If fs.GetFolder(stage).Files.Count = 0 And fs.GetFolder(stage).SubFolders.Count = 0 Then
                 fs.DeleteFolder stage, False
@@ -115,7 +129,16 @@ Finish:
     Set queue = Nothing: Set visibleDocs = Nothing: Set virtualDocs = Nothing
     If Len(fatalMessage) > 0 Then summary = summary & vbCrLf & fatalMessage
     If Len(reportPath) > 0 Then summary = summary & vbCrLf & vbCrLf & "Log: " & reportPath
-    MsgBox summary, IIf(failed > 0, vbExclamation, vbInformation), "STEP Export V5.1"
+    MsgBox summary, IIf(failed > 0, vbExclamation, vbInformation), "STEP Export V5.2"
+End Sub
+
+Private Sub RemoveEmptyStageFolder(ByVal path As String)
+    On Error Resume Next
+    If Len(path) = 0 Then Exit Sub
+    If Not fs.FolderExists(path) Then Exit Sub
+    If fs.GetFolder(path).Files.Count = 0 And fs.GetFolder(path).SubFolders.Count = 0 Then
+        fs.DeleteFolder path, False
+    End If
 End Sub
 
 Private Sub CollectChildren(ByVal parent As SldWorks.Component2)
@@ -265,17 +288,28 @@ End Sub
 
 Private Sub ExportWithRetry(ByVal doc As SldWorks.ModelDoc2, ByVal isV As Boolean)
     Dim target As String, tempFile As String, detail As String, cfg As String
+    Dim outputFolder As String, stagingFolder As String
     Dim attempt As Long, reason As String
     On Error GoTo FailedSetup
     detail = doc.GetPathName
     If Len(detail) = 0 Then detail = doc.GetTitle
     cfg = doc.ConfigurationManager.ActiveConfiguration.Name
-    target = fs.BuildPath(folder, OutputStem(doc, isV) & suffix)
+    Select Case doc.GetType
+        Case swDocPART
+            outputFolder = partsFolder
+            stagingFolder = partsStage
+        Case swDocASSEMBLY
+            outputFolder = assembliesFolder
+            stagingFolder = assembliesStage
+        Case Else
+            Err.Raise 5, , "Unsupported export document type."
+    End Select
+    target = fs.BuildPath(outputFolder, OutputStem(doc, isV) & suffix)
     If names.Exists(target) Then
         Err.Raise 5, , "Output filename collision with " & names(target) & ": " & target
     End If
     names.Add target, detail
-    tempFile = fs.BuildPath(stage, fs.GetFileName(target))
+    tempFile = fs.BuildPath(stagingFolder, fs.GetFileName(target))
     For attempt = 1 To 2
         reason = ""
         LogLine "ATTEMPT " & attempt, detail & " | configuration=" & cfg & " | target=" & target

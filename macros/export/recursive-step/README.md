@@ -1,6 +1,6 @@
 # Recursive STEP Export
 
-Version 5.1. SOLIDWORKS VBA7 (64-bit).
+Version 5.2. SOLIDWORKS VBA7 (64-bit).
 
 ## Run
 
@@ -13,3 +13,14 @@ Exports are named `<model name> - YYYYMMDD.STEP`. The macro verifies the STEP he
 ## Validation
 
 Version 5.1: the supplied SOLIDWORKS test log reported 100 verified exports, zero failures and zero retries. Verification checks file structure, not geometry.
+
+## Destination layout (5.2)
+
+The macro creates or reuses both folders under the selected destination:
+
+- `Parts/`: all SOLIDWORKS part documents, including weldments modeled as parts.
+- `Assemblies and Weldments/`: assembly documents, including the top-level assembly.
+
+The log remains in the selected destination. Temporary staging is separate for the two categories; empty staging folders are removed and non-empty recovery folders are retained.
+
+Version 5.2 is statically reviewed but has not yet been tested in SOLIDWORKS. Test a small assembly with both part and assembly exports, an existing destination, repeated runs, and same-named documents of differing types before full production use.
