@@ -1,4 +1,4 @@
-Attribute VB_Name = "RecursiveSTEPExportBeta02"
+Attribute VB_Name = "RecursiveSTEPExportV100"
 Option Explicit
 
 ' SOLIDWORKS VBA7 (64-bit). Run from a resolved/supported assembly mode.
@@ -105,7 +105,7 @@ Public Sub main()
     Loop
     Set report = fs.CreateTextFile(candidate, False, True)
     reportPath = candidate
-    LogLine "START", "Version 0.2.0-beta | " & root.GetTitle & " | destination=" & folder
+    LogLine "START", "Version 1.0.0 | " & root.GetTitle & " | destination=" & folder
     LogLine "SUPPORT", SUPPORT_NOTE
     If Len(pickerIssue) > 0 Then LogLine "FOLDER PICKER FALLBACK", pickerIssue
     LogLine "OPTIONS", "Check drawings for weld symbols=" & CStr(checkDrawings)
@@ -210,7 +210,7 @@ Finish:
         ShowValidation
         Exit Sub
     End If
-    MsgBox summary, IIf(failed > 0 Or drawingsFailed > 0 Or conflictGroups > 0 Or cancelRequested, vbExclamation, vbInformation), "STEP Export V0.2.0-beta"
+    MsgBox summary, IIf(failed > 0 Or drawingsFailed > 0 Or conflictGroups > 0 Or cancelRequested, vbExclamation, vbInformation), "STEP Export V1.0.0"
 End Sub
 
 Private Function PromptDrawingCheck(ByRef enabled As Boolean) As Boolean

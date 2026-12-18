@@ -8,6 +8,6 @@ Each macro has its own directory under `macros/<category>/<macro-name>/`, with s
 
 | Macro | Version | Description |
 | --- | --- | --- |
-| [Recursive STEP Export](macros/export/recursive-step/) | 0.2.0-beta | Recursively exports unique eligible assembly components and the top-level assembly. |
+| [Recursive STEP Export](macros/export/recursive-step/) | 1.0.0 | Recursively exports unique eligible assembly components and the top-level assembly. |
 
 Git history preserves prior versions. Keep source files under stable names; do not commit CAD files, exported geometry, production logs, credentials or machine-specific settings.

@@ -1,11 +1,20 @@
 # Changelog
 
+## 1.0.0 (2026-12-18)
+
+First official production release, approved by the project owner. Promotes the tested 0.2.0-beta implementation with only the module name and version labels updated.
+
+- Final runtime regression: 117 verified exports (93 parts, 11 assemblies, 13 weldments), 120 superseded exports archived, no failures or retries, 3m46s.
+- Verified cross-folder archive correction, cancellation, warning/error blocking, successful rebuilds, drawing inspection on/off, repeat archiving and header-only log cleanup across Beta testing.
+- Independently verified the final ZIP's 117 active STEP files and 351 accumulated archives against the logs.
+- Dedicated same-name-source collision and multiple-reference-configuration geometry tests deferred by the project owner. File structure verification is not geometry verification.
+
 ## 0.2.0-beta (2026-12-18)
 
 - Group the weld-symbol checkbox with separate visible explanatory text in the folder picker; retain the same action button and support notices.
 - Archive superseded assembly STEP files in both Assemblies and Weldments, keeping old files in their original category's Archive folder.
 - Publish same-stem assembly/weldment replacements together so neither can archive a current-run output. Preserve part isolation, verification, rollback and cancellation.
-- Torture-test filename replay: 120 current files become 117 after re-export; both classification toggle directions retain 117. SOLIDWORKS regression testing pending.
+- Torture-test filename replay: 120 current files become 117 after re-export; both classification toggle directions retain 117. SOLIDWORKS regression subsequently passed; see 1.0.0.
 
 ## 0.1.0-beta (2026-12-18)
 
