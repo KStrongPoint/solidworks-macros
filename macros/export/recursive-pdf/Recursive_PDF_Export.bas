@@ -1,7 +1,7 @@
-Attribute VB_Name = "RecursivePDFDXFExportV023"
+Attribute VB_Name = "RecursivePDFDXFExportV024"
 Option Explicit
 
-' SOLIDWORKS VBA7 (64-bit) | 0.2.3-beta
+' SOLIDWORKS VBA7 (64-bit) | 0.2.4-beta
 ' Export PDF and DXF; never save native CAD documents or modify STEP files.
 Private Declare PtrSafe Function GetForegroundWindow Lib "user32.dll" () As LongPtr
 Private Declare PtrSafe Function GetAsyncKeyState Lib "user32.dll" (ByVal key As Long) As Integer
@@ -39,7 +39,7 @@ Private Declare PtrSafe Function GlobalFree Lib "kernel32" (ByVal mem As LongPtr
 Private pickerIssue As String
 Private missingParts As Collection, missingAssemblies As Collection
 Private reportDisplayText As String, missingClipboardText As String
-Private toolboxSkipped As Long, excludedSkipped As Long, envelopeSkipped As Long
+Private toolboxSkipped As Long, excludedSkipped As Long, envelopeSkipped As Long, promotedSkipped As Long
 Private virtualPartsSkipped As Long, virtualAssembliesSkipped As Long, unsavedSkipped As Long
 
 Private Const SUPPORT_NOTE As String = "Please notify Kasey Groen of any issues with this macro."
@@ -61,7 +61,7 @@ Public Sub main()
     Set report = Nothing: stage = "": reportPath = ""
     exported = 0: dxfExported = 0: failed = 0: missing = 0: duplicates = 0
     suppressed = 0: virtualPartsSkipped = 0: virtualAssembliesSkipped = 0: unsavedSkipped = 0
-    toolboxSkipped = 0: excludedSkipped = 0: envelopeSkipped = 0: warnings = 0: collisions = 0
+    toolboxSkipped = 0: excludedSkipped = 0: envelopeSkipped = 0: promotedSkipped = 0: warnings = 0: collisions = 0
     Set missingParts = New Collection: Set missingAssemblies = New Collection
     cancelRequested = False
     Set app = Application.SldWorks
@@ -85,7 +85,7 @@ Public Sub main()
     p = fs.BuildPath(destination, "PDF and DXF Export Log - " & Format$(Now, "yyyymmdd_hhnnss") & ".txt")
     reportPath = AvailablePath(p)
     Set report = fs.CreateTextFile(reportPath, False, True)
-    LogLine "START", "Version 0.2.3-beta | " & root.GetPathName & " | destination=" & destination
+    LogLine "START", "Version 0.2.4-beta | " & root.GetPathName & " | destination=" & destination
     If Len(pickerIssue) > 0 Then LogLine "FOLDER PICKER FALLBACK", pickerIssue
     LogLine "OPTIONS", "Weld symbols=always | High Quality views | PDF=all sheets | DXF=one file per sheet"
     LogLine "SUPPORT", SUPPORT_NOTE
@@ -101,7 +101,7 @@ Public Sub main()
     Set seenModels = CreateObject("Scripting.Dictionary"): seenModels.CompareMode = vbTextCompare
     Set seenDrawings = CreateObject("Scripting.Dictionary"): seenDrawings.CompareMode = vbTextCompare
     AddModel root.GetPathName, root
-    CollectChildren rootComp, cfg.Name
+    CollectChildren rootComp, cfg.Name, root
     LogLine "QUEUE", CStr(queue.Count) & " unique associated drawing(s)."
     If CancelPending() Then GoTo Finish
     preflightCount = PreflightOpenDrawings(preflightList)
@@ -155,6 +155,7 @@ Finish:
         "Suppressed occurrences: " & suppressed & vbCrLf & _
         "Toolbox occurrences: " & toolboxSkipped & vbCrLf & _
         "BOM-excluded part occurrences: " & excludedSkipped & vbCrLf & _
+        "Promoted assembly occurrences: " & promotedSkipped & vbCrLf & _
         "Envelope occurrences: " & envelopeSkipped & vbCrLf & _
         "Virtual parts: " & virtualPartsSkipped & vbCrLf & _
         "Virtual assemblies: " & virtualAssembliesSkipped & vbCrLf & _
@@ -246,20 +247,21 @@ Unverified:
     OpenDrawingBlockReason = "Cannot verify open drawing quality: " & Err.Description
 End Function
 
-Private Sub CollectChildren(ByVal parent As SldWorks.Component2, ByVal parentConfig As String)
-    Dim children As Variant, c As SldWorks.Component2, i As Long
+Private Sub CollectChildren(ByVal parent As SldWorks.Component2, ByVal parentConfig As String, ByVal parentDoc As SldWorks.ModelDoc2)
+    Dim children As Variant, c As SldWorks.Component2, i As Long, directIndex As Object
     children = parent.GetChildren
     If Not IsArray(children) Then Exit Sub
     For i = LBound(children) To UBound(children)
         If CancelPending() Then Exit For
         Set c = children(i)
-        CollectComponent c, parentConfig
+        CollectComponent c, parentConfig, parentDoc, directIndex
     Next i
 End Sub
 
-Private Sub CollectComponent(ByVal c As SldWorks.Component2, ByVal parentConfig As String)
+Private Sub CollectComponent(ByVal c As SldWorks.Component2, ByVal parentConfig As String, _
+    ByVal parentDoc As SldWorks.ModelDoc2, ByRef directIndex As Object)
     Dim p As String, detail As String, doc As SldWorks.ModelDoc2
-    Dim kind As Long
+    Dim kind As Long, referencedCfg As SldWorks.Configuration
     On Error GoTo BadComponent
     detail = c.Name2
     If c.IsSuppressed Then
@@ -288,7 +290,7 @@ Private Sub CollectComponent(ByVal c As SldWorks.Component2, ByVal parentConfig 
         If kind = swDocASSEMBLY Then
             virtualAssembliesSkipped = virtualAssembliesSkipped + 1
             LogLine "SKIP VIRTUAL ASSEMBLY", detail & " | traverse children"
-            CollectChildren c, c.ReferencedConfiguration
+            CollectChildren c, c.ReferencedConfiguration, doc
         Else
             virtualPartsSkipped = virtualPartsSkipped + 1
             LogLine "SKIP VIRTUAL PART", detail
@@ -296,15 +298,22 @@ Private Sub CollectComponent(ByVal c As SldWorks.Component2, ByVal parentConfig 
         Exit Sub
     End If
     If kind = swDocPART Then
-        If ExcludedInParentBOM(c, parentConfig) Then
+        If ExcludedInParentBOM(c, parentConfig, parentDoc, directIndex) Then
             excludedSkipped = excludedSkipped + 1
             LogLine "SKIP BOM EXCLUDED PART", detail & " | parent config=" & parentConfig & " | " & p
             Exit Sub
         End If
     Else
         ' Check each assembly occurrence's children, even if its model was already seen.
-        CollectChildren c, c.ReferencedConfiguration
+        CollectChildren c, c.ReferencedConfiguration, doc
         If CancelPending() Then Exit Sub
+        Set referencedCfg = doc.GetConfigurationByName(c.ReferencedConfiguration)
+        If referencedCfg Is Nothing Then Err.Raise 5, , "Cannot inspect referenced assembly BOM display configuration."
+        If referencedCfg.ChildComponentDisplayInBOM = swChildComponent_Promote Then
+            promotedSkipped = promotedSkipped + 1
+            LogLine "SKIP PROMOTED ASSEMBLY", detail & " | configuration=" & c.ReferencedConfiguration & " | " & p
+            Exit Sub
+        End If
     End If
     If Len(p) = 0 Then
         unsavedSkipped = unsavedSkipped + 1
@@ -318,16 +327,84 @@ BadComponent:
     LogLine "COLLECT FAILED", detail & " | " & p & " | VBA " & Err.Number & ": " & Err.Description
 End Sub
 
-Private Function ExcludedInParentBOM(ByVal c As SldWorks.Component2, ByVal parentConfig As String) As Boolean
-    Dim names(0 To 0) As String, configNames As Variant, flags As Variant
-    If Len(parentConfig) = 0 Then Err.Raise 5, , "Cannot identify parent assembly configuration for BOM check."
+Private Function ComponentLeafName(ByVal instanceName As String) As String
+    ComponentLeafName = Mid$(instanceName, InStrRev(instanceName, "/") + 1)
+End Function
+
+Private Function DirectComponents(ByVal parentDoc As SldWorks.ModelDoc2, ByVal parentConfig As String) As Object
+    Dim cfg As SldWorks.Configuration, root As SldWorks.Component2, local As SldWorks.Component2
+    Dim children As Variant, i As Long, index As Object, key As String
+    If parentDoc Is Nothing Then Err.Raise 5, , "Containing assembly document unavailable."
+    If parentDoc.GetType <> swDocASSEMBLY Then Err.Raise 5, , "Containing document is not an assembly."
+    If Len(parentConfig) = 0 Then Err.Raise 5, , "Containing assembly configuration unavailable."
+    Set cfg = parentDoc.GetConfigurationByName(parentConfig)
+    If cfg Is Nothing Then Err.Raise 5, , "Containing configuration does not exist: " & parentConfig
+    ' Obtain components owned directly by the containing document, not the outer
+    ' assembly's nested component proxy. Do not switch or save configurations.
+    Set root = cfg.GetRootComponent3(True)
+    If root Is Nothing Then Err.Raise 5, , "Cannot read containing configuration root."
+    children = root.GetChildren
+    If Not IsArray(children) Then Err.Raise 5, , "Cannot read direct components of containing configuration."
+    Set index = CreateObject("Scripting.Dictionary"): index.CompareMode = vbTextCompare
+    For i = LBound(children) To UBound(children)
+        Set local = children(i)
+        key = ComponentLeafName(local.Name2)
+        If index.Exists(key) Then Err.Raise 5, , "Ambiguous direct component name: " & key
+        index.Add key, local
+    Next i
+    Set DirectComponents = index
+End Function
+
+Private Function ReadBOMFlag(ByVal component As SldWorks.Component2, ByVal parentConfig As String) As Long
+    Dim names(0 To 0) As String, configNames As Variant, flags As Variant, value As Variant
     names(0) = parentConfig
     configNames = names
-    flags = c.GetExcludeFromBOM2(swSpecifyConfiguration, configNames)
-    If Not IsArray(flags) Then Err.Raise 5, , "BOM exclusion status unavailable for parent configuration " & parentConfig
+    flags = component.GetExcludeFromBOM2(swSpecifyConfiguration, configNames)
+    If Not IsArray(flags) Then Err.Raise 5, , "BOM exclusion status unavailable for " & parentConfig
     If UBound(flags) <> LBound(flags) Then Err.Raise 5, , "Unexpected BOM exclusion result."
-    If IsNull(flags(LBound(flags))) Or IsEmpty(flags(LBound(flags))) Then Err.Raise 5, , "BOM exclusion status is unknown."
-    ExcludedInParentBOM = (CLng(flags(LBound(flags))) <> 0)
+    value = flags(LBound(flags))
+    If IsNull(value) Or IsEmpty(value) Or IsError(value) Then Err.Raise 5, , "BOM exclusion status is unknown."
+    ReadBOMFlag = CLng(value)
+End Function
+
+Private Function OuterBOMDiagnostic(ByVal component As SldWorks.Component2, ByVal parentConfig As String) As String
+    On Error GoTo Unavailable
+    OuterBOMDiagnostic = CStr(ReadBOMFlag(component, parentConfig))
+    Exit Function
+Unavailable:
+    OuterBOMDiagnostic = "unavailable"
+End Function
+
+Private Function ExcludedInParentBOM(ByVal c As SldWorks.Component2, ByVal parentConfig As String, _
+    ByVal parentDoc As SldWorks.ModelDoc2, ByRef directIndex As Object) As Boolean
+    Dim local As SldWorks.Component2, key As String, raw As Long, outerRaw As String
+    Dim ownerPath As String, info As String, activeCfg As String, detail As String
+    On Error GoTo Unverified
+    If parentDoc Is Nothing Then Err.Raise 5, , "Containing assembly document unavailable."
+    ownerPath = parentDoc.GetPathName
+    If Len(ownerPath) = 0 Then ownerPath = parentDoc.GetTitle
+    activeCfg = parentDoc.ConfigurationManager.ActiveConfiguration.Name
+    info = c.Name2 & " | model=" & c.GetPathName & " | parent=" & ownerPath & _
+        " | parent config=" & parentConfig & " | loaded parent config=" & activeCfg & " | part config=" & c.ReferencedConfiguration
+    If directIndex Is Nothing Then Set directIndex = DirectComponents(parentDoc, parentConfig)
+    If directIndex Is Nothing Then Err.Raise 5, , "Containing component lookup was not completed."
+    key = ComponentLeafName(c.Name2)
+    If Not directIndex.Exists(key) Then Err.Raise 5, , "Direct component not found: " & key
+    Set local = directIndex(key)
+    If StrComp(local.GetPathName, c.GetPathName, vbTextCompare) <> 0 Then Err.Raise 5, , "Direct component model path does not match."
+    If StrComp(local.ReferencedConfiguration, c.ReferencedConfiguration, vbTextCompare) <> 0 Then Err.Raise 5, , "Direct component referenced configuration does not match."
+    raw = ReadBOMFlag(local, parentConfig)
+    outerRaw = OuterBOMDiagnostic(c, parentConfig)
+    ExcludedInParentBOM = (raw <> 0)
+    LogLine "BOM CHECK", info & " | local=" & local.Name2 & " | local raw=" & raw & _
+        " | outer raw=" & outerRaw & " | excluded=" & CStr(ExcludedInParentBOM)
+    Exit Function
+Unverified:
+    detail = "VBA " & Err.Number & ": " & Err.Description
+    On Error Resume Next
+    LogLine "BOM CHECK FAILED", info & " | " & detail
+    On Error GoTo 0
+    Err.Raise 5, , "Cannot verify containing-assembly BOM exclusion: " & detail
 End Function
 
 Private Sub AddModel(ByVal modelPath As String, ByVal doc As SldWorks.ModelDoc2)
