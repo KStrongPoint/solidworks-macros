@@ -1,7 +1,7 @@
-Attribute VB_Name = "RecursivePDFDXFExportV020"
+Attribute VB_Name = "RecursivePDFDXFExportV021"
 Option Explicit
 
-' SOLIDWORKS VBA7 (64-bit) | 0.2.0-beta
+' SOLIDWORKS VBA7 (64-bit) | 0.2.1-beta
 ' Export PDF and DXF; never save native CAD documents or modify STEP files.
 Private Declare PtrSafe Function GetForegroundWindow Lib "user32.dll" () As LongPtr
 Private Declare PtrSafe Function GetAsyncKeyState Lib "user32.dll" (ByVal key As Long) As Integer
@@ -38,6 +38,7 @@ Public Sub main()
     Dim cfg As SldWorks.Configuration, rootComp As SldWorks.Component2
     Dim item As Variant, folderName As Variant, e As Long, active As SldWorks.ModelDoc2
     Dim summary As String, detail As String, p As String
+    Dim preflightCount As Long, preflightList As String
     On Error GoTo Fatal
     Set report = Nothing: stage = "": reportPath = ""
     exported = 0: dxfExported = 0: failed = 0: missing = 0: duplicates = 0
@@ -64,7 +65,7 @@ Public Sub main()
     p = fs.BuildPath(destination, "PDF and DXF Export Log - " & Format$(Now, "yyyymmdd_hhnnss") & ".txt")
     reportPath = AvailablePath(p)
     Set report = fs.CreateTextFile(reportPath, False, True)
-    LogLine "START", "Version 0.2.0-beta | " & root.GetPathName & " | destination=" & destination
+    LogLine "START", "Version 0.2.1-beta | " & root.GetPathName & " | destination=" & destination
     If Len(pickerIssue) > 0 Then LogLine "FOLDER PICKER FALLBACK", pickerIssue
     LogLine "OPTIONS", "Weld symbols=always | High Quality views | PDF=all sheets | DXF=one file per sheet"
     LogLine "SUPPORT", SUPPORT_NOTE
@@ -83,6 +84,13 @@ Public Sub main()
     CollectChildren rootComp
     LogLine "QUEUE", CStr(queue.Count) & " unique associated drawing(s)."
     If CancelPending() Then GoTo Finish
+    preflightCount = PreflightOpenDrawings(preflightList)
+    If CancelPending() Then GoTo Finish
+    If preflightCount > 0 Then
+        LogLine "PREFLIGHT STOP", CStr(preflightCount) & " open drawing(s) require closure. No exports started."
+        GoTo Finish
+    End If
+    LogLine "PREFLIGHT PASSED", "No open drawings requiring closure."
     For Each folderName In Array("Parts", "Assemblies", "Weldments")
         p = fs.BuildPath(destination, CStr(folderName))
         If Not fs.FolderExists(p) Then fs.CreateFolder p
@@ -127,14 +135,83 @@ Finish:
         "Suppressed occurrences: " & suppressed & vbCrLf & _
         "Virtual/unsaved occurrences: " & virtualSkipped & vbCrLf & _
         "Renamed to preserve prior exports: " & collisions
-    If cancelRequested Then summary = "CANCELLED - previously published files retained." & vbCrLf & summary
+    If cancelRequested Then
+        summary = "CANCELLED - previously published files retained." & vbCrLf & summary
+    ElseIf preflightCount > 0 Then
+        summary = "PREFLIGHT STOPPED - no exports started. " & preflightCount & " open drawing(s) require closure." & vbCrLf & summary
+    End If
     If Len(detail) > 0 Then summary = summary & vbCrLf & detail
     LogLine "SUMMARY", Replace(summary, vbCrLf, " | ")
     If Not report Is Nothing Then report.Close
     Set report = Nothing
     If Len(reportPath) > 0 Then summary = summary & vbCrLf & vbCrLf & "Log: " & reportPath
-    MsgBox summary & vbCrLf & vbCrLf & SUPPORT_NOTE, vbInformation, "Recursive PDF and DXF Export"
+    If preflightCount > 0 And Not cancelRequested Then
+        MsgBox "No PDF or DXF exports have started." & vbCrLf & vbCrLf & _
+            "Close the following " & preflightCount & " drawing(s) with draft-quality or unverifiable views and rerun the macro:" & _
+            vbCrLf & preflightList & vbCrLf & vbCrLf & _
+            "This protects drawings from irreversible in-memory quality changes." & vbCrLf & _
+            "See the complete list in " & fs.GetFileName(reportPath) & "." & vbCrLf & SUPPORT_NOTE, _
+            vbExclamation, "PDF and DXF Export - Preflight"
+    Else
+        MsgBox summary & vbCrLf & vbCrLf & SUPPORT_NOTE, vbInformation, "Recursive PDF and DXF Export"
+    End If
 End Sub
+
+Private Function PreflightOpenDrawings(ByRef shortList As String) As Long
+    Dim entry As Variant, path As String, reason As String, nextLine As String
+    Dim shown As Long, count As Long
+    shortList = ""
+    For Each entry In queue
+        If CancelPending() Then Exit For
+        path = CStr(entry(0))
+        reason = OpenDrawingBlockReason(path)
+        If Len(reason) > 0 Then
+            count = count + 1
+            LogLine "PREFLIGHT CLOSE DRAWING", path & " | " & reason
+            nextLine = vbCrLf & fs.GetFileName(path)
+            ' MsgBox prompts are length-limited. Log every full path, display a bounded list.
+            If Len(shortList) + Len(nextLine) <= 490 Then
+                shortList = shortList & nextLine
+                shown = shown + 1
+            End If
+        End If
+    Next entry
+    If count > shown Then shortList = shortList & vbCrLf & "... plus " & (count - shown) & " more (see log)."
+    PreflightOpenDrawings = count
+End Function
+
+Private Function OpenDrawingBlockReason(ByVal path As String) As String
+    Dim doc As SldWorks.ModelDoc2, drawing As SldWorks.DrawingDoc, view As SldWorks.View
+    Dim sheets As Variant, views As Variant, i As Long, j As Long
+    On Error GoTo Unverified
+    Set doc = app.GetOpenDocumentByName(path)
+    If doc Is Nothing Then Exit Function
+    If doc.GetType <> swDocDRAWING Then Err.Raise 5, , "Unexpected document type."
+    If StrComp(doc.GetPathName, path, vbTextCompare) <> 0 Then Err.Raise 5, , "Unexpected document path."
+    If doc.IsOpenedViewOnly Then Err.Raise 5, , "Drawing is in view-only mode."
+    Set drawing = doc
+    ' GetViews returns every sheet and its views without activating or changing the drawing.
+    sheets = drawing.GetViews
+    If Not IsArray(sheets) Then Err.Raise 5, , "Cannot enumerate drawing sheets."
+    For i = LBound(sheets) To UBound(sheets)
+        If CancelPending() Then Exit Function
+        views = sheets(i)
+        If Not IsArray(views) Then Err.Raise 5, , "Cannot enumerate views."
+        ' The first entry represents the sheet itself, not a model view.
+        For j = LBound(views) + 1 To UBound(views)
+            If CancelPending() Then Exit Function
+            Set view = views(j)
+            If view Is Nothing Then Err.Raise 5, , "Cannot inspect drawing view."
+            If IsDraftView(view) Then
+                OpenDrawingBlockReason = "Draft-quality view: " & view.Name
+                Exit Function
+            End If
+        Next j
+    Next i
+    Exit Function
+Unverified:
+    OpenDrawingBlockReason = "Cannot verify open drawing quality: " & Err.Description
+End Function
 
 Private Sub CollectChildren(ByVal parent As SldWorks.Component2)
     Dim children As Variant, c As SldWorks.Component2, i As Long
