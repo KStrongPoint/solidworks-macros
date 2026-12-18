@@ -1,4 +1,4 @@
-Attribute VB_Name = "RecursiveSTEPExportV561"
+Attribute VB_Name = "RecursiveSTEPExportBeta01"
 Option Explicit
 
 ' SOLIDWORKS VBA7 (64-bit). Run from a resolved/supported assembly mode.
@@ -52,6 +52,13 @@ Private checkDrawings As Boolean, cancelRequested As Boolean
 Private stagedCount As Long, candidateNumber As Long, conflictGroups As Long, conflictFiles As Long, archivedCount As Long
 Private drawingsChecked As Long, drawingsMissing As Long, drawingsFailed As Long, drawingsMatched As Long
 
+Private Declare PtrSafe Function DialogBoxIndirectParamW Lib "user32" (ByVal hInst As LongPtr, ByRef tpl As Integer, ByVal owner As LongPtr, ByVal callback As LongPtr, ByVal param As LongPtr) As LongPtr
+Private Declare PtrSafe Function EndDialog Lib "user32" (ByVal h As LongPtr, ByVal result As LongPtr) As Long
+Private Declare PtrSafe Function SetWindowTextW Lib "user32" (ByVal h As LongPtr, ByVal txt As LongPtr) As Long
+Private Declare PtrSafe Function GetClientRect Lib "user32" (ByVal h As LongPtr, ByRef rect As Long) As Long
+Private Declare PtrSafe Function CreateWindowExW Lib "user32" (ByVal ex As Long, ByVal cls As LongPtr, ByVal txt As LongPtr, ByVal style As Long, ByVal x As Long, ByVal y As Long, ByVal cx As Long, ByVal cy As Long, ByVal parent As LongPtr, ByVal id As LongPtr, ByVal inst As LongPtr, ByVal param As LongPtr) As LongPtr
+Private validationText As String, priorIndex As Object
+
 Public Sub main()
     Dim root As SldWorks.ModelDoc2, cfg As SldWorks.Configuration
     Dim comp As SldWorks.Component2, doc As SldWorks.ModelDoc2
@@ -59,6 +66,7 @@ Public Sub main()
     Dim summary As String, stamp As String, candidate As String
     On Error GoTo Fatal
     ' Clear prior run state even if setup fails before a destination is selected.
+    validationText = "": Set priorIndex = Nothing
     pickerIssue = "": stage = "": reportPath = "": Set report = Nothing
     cancelRequested = False: checkDrawings = False
     exported = 0: failed = 0: declined = 0: recovered = 0
@@ -97,10 +105,13 @@ Public Sub main()
     Loop
     Set report = fs.CreateTextFile(candidate, False, True)
     reportPath = candidate
-    LogLine "START", "Version 5.6.1 | " & root.GetTitle & " | destination=" & folder
+    LogLine "START", "Version 0.1.0-beta | " & root.GetTitle & " | destination=" & folder
     LogLine "SUPPORT", SUPPORT_NOTE
     If Len(pickerIssue) > 0 Then LogLine "FOLDER PICKER FALLBACK", pickerIssue
     LogLine "OPTIONS", "Check drawings for weld symbols=" & CStr(checkDrawings)
+    ResolveAssembly root
+    ValidateTree root
+    If Len(validationText) > 0 Or CancelPending() Then GoTo Finish
     partsFolder = fs.BuildPath(folder, "Parts")
     assembliesFolder = fs.BuildPath(folder, "Assemblies")
     weldmentsFolder = fs.BuildPath(folder, "Weldments")
@@ -123,7 +134,6 @@ Public Sub main()
             If doc.Visible Then visibleDocs.Add doc
         Next
     End If
-    ResolveAssembly root
     Set cfg = root.ConfigurationManager.ActiveConfiguration
     Set comp = cfg.GetRootComponent3(True)
     If comp Is Nothing Then Err.Raise 5, , "Cannot read assembly tree."
@@ -133,8 +143,10 @@ Public Sub main()
         If CancelPending() Then Exit For
         Set comp = item
         ExportOne comp, root
+        If Len(validationText) > 0 Then GoTo Finish
     Next
     If Not CancelPending() Then ExportWithRetry root, False
+    If Len(validationText) > 0 Then GoTo Finish
     If Not CancelPending() Then PublishPending
     GoTo Finish
 Fatal:
@@ -180,7 +192,7 @@ Finish:
         RemoveEmptyStageFolder weldmentsStage
         If fs.FolderExists(stage) Then
             If fs.GetFolder(stage).Files.Count = 0 And fs.GetFolder(stage).SubFolders.Count = 0 Then
-                fs.DeleteFolder stage, False
+                RmDir stage
             Else
                 LogLine "NOTICE", "Staging folder retained for inspection/recovery: " & stage
             End If
@@ -193,7 +205,12 @@ Finish:
     Set queue = Nothing: Set visibleDocs = Nothing: Set virtualDocs = Nothing
     If Len(fatalMessage) > 0 Then summary = Left$(fatalMessage, 240) & vbCrLf & SUPPORT_NOTE & vbCrLf & summary
     If Len(reportPath) > 0 Then summary = "Log: " & reportPath & vbCrLf & vbCrLf & summary
-    MsgBox summary, IIf(failed > 0 Or drawingsFailed > 0 Or conflictGroups > 0 Or cancelRequested, vbExclamation, vbInformation), "STEP Export V5.6.1"
+    Set priorIndex = Nothing
+    If Len(validationText) > 0 Then
+        ShowValidation
+        Exit Sub
+    End If
+    MsgBox summary, IIf(failed > 0 Or drawingsFailed > 0 Or conflictGroups > 0 Or cancelRequested, vbExclamation, vbInformation), "STEP Export V0.1.0-beta"
 End Sub
 
 Private Function PromptDrawingCheck(ByRef enabled As Boolean) As Boolean
@@ -203,7 +220,7 @@ Private Function PromptDrawingCheck(ByRef enabled As Boolean) As Boolean
     title = "STEP Export Options"
     instruction = "Optional weldment classification"
     checkboxText = "Check drawings for weld symbols"
-    explanation = "Significantly increases export time but improves weldment classification accuracy, particularly for older designs." & vbCrLf & _
+    explanation = "Improves weldment classification accuracy for older designs but significantly increases export time." & vbCrLf & _
                   "Press Esc during export to stop at a safe point." & vbCrLf & SUPPORT_NOTE
 #If Win64 Then
     ' TASKDIALOGCONFIG is byte-packed (160 bytes on x64); VBA UDTs insert padding.
@@ -247,7 +264,7 @@ Private Sub RemoveEmptyStageFolder(ByVal path As String)
     If Len(path) = 0 Then Exit Sub
     If Not fs.FolderExists(path) Then Exit Sub
     If fs.GetFolder(path).Files.Count = 0 And fs.GetFolder(path).SubFolders.Count = 0 Then
-        fs.DeleteFolder path, False
+        RmDir path
     End If
 End Sub
 
@@ -468,6 +485,7 @@ Private Sub ExportWithRetry(ByVal doc As SldWorks.ModelDoc2, ByVal isV As Boolea
             LogLine "STAGED", tempFile & " | source=" & detail & " | attempt=" & attempt
             Exit Sub
         End If
+        If Len(validationText) > 0 Then Exit Sub
         If cancelRequested And Len(reason) = 0 Then
             RemoveEmptyStageFolder workDir
             Exit Sub
@@ -673,17 +691,20 @@ Private Function ExportAttempt(ByVal doc As SldWorks.ModelDoc2, ByVal cfg As Str
     restored = RestoreExportConfiguration(active, cfg)
     phase = "Resolve/rebuild"
     If active.GetType = swDocASSEMBLY Then ResolveAssembly active
-    If restored Then
+    If restored Or active.Extension.NeedsRebuild2 <> 0 Then
         ' Rebuild the restored configuration without saving the native model.
         rebuildResult = CLng(active.EditRebuild3())
         LogLine "CONFIGURATION REBUILD", active.GetTitle & " | configuration=" & cfg & " | raw=" & rebuildResult
-        If rebuildResult = 0 Then Err.Raise 5, , "Rebuild failed after restoring configuration " & cfg
+        If rebuildResult = 0 Then BlockExport active.GetTitle, "Rebuild failed: " & cfg
     End If
     If attempt = 2 Then
         rebuildOK = active.ForceRebuild3(False)
         LogLine "RETRY REBUILD", active.GetTitle & " | result=" & CStr(rebuildOK)
-        If CLng(rebuildOK) = 0 Then Err.Raise 5, , "Retry rebuild failed for configuration " & cfg
+        If CLng(rebuildOK) = 0 Then BlockExport active.GetTitle, "Retry rebuild failed: " & cfg
     End If
+    phase = "Final rebuild validation"
+    CheckProblems active
+    If Len(validationText) > 0 Then Exit Function
     phase = "Verify captured configuration"
     active.ClearSelection2 True
     VerifyExportConfiguration doc, cfg
@@ -709,6 +730,7 @@ Private Function ExportAttempt(ByVal doc As SldWorks.ModelDoc2, ByVal cfg As Str
     ExportAttempt = True
     Exit Function
 FailedAttempt:
+    If phase = "Final rebuild validation" Or phase = "Resolve/rebuild" Then BlockExport doc.GetTitle, phase & " failed: " & Err.Description
     reason = phase & " | VBA " & Err.Number & ": " & Err.Description & _
              " | activation=" & a & " | save error=" & e & " | save warning=" & w
     StopMonitor
@@ -776,6 +798,8 @@ End Function
 
 Private Sub PublishPending()
     Dim key As Variant, exportGroup As Collection, entry As Object, i As Long
+    Set priorIndex = CreateObject("Scripting.Dictionary")
+    priorIndex.CompareMode = vbTextCompare
     ' Finalize all names before touching existing exports.
     For Each key In names.Keys
         If CancelPending() Then Exit Sub
@@ -826,6 +850,7 @@ Private Sub PublishGroup(ByVal exportGroup As Collection)
         If check <> "OK" Then Err.Raise 5, , "Staged verification failed: " & entry("temp") & " | " & check
     Next member
     Set prior = PriorExports(CStr(first("folder")), CStr(first("stem")))
+    If CancelPending() Then Exit Sub
     If prior.Count > 0 Then
         archive = fs.BuildPath(first("folder"), "Archive")
         If Not fs.FolderExists(archive) Then fs.CreateFolder archive
@@ -866,6 +891,7 @@ Private Sub PublishGroup(ByVal exportGroup As Collection)
         If CBool(entry("virtual")) Then virtualExported = virtualExported + 1
         If CLng(entry("attempt")) = 2 Then recovered = recovered + 1
         LogLine "SUCCESS", entry("target") & " | bytes=" & fs.GetFile(entry("target")).Size & " | attempt=" & entry("attempt")
+        CleanProcessorHeader CStr(entry("temp"))
         RemoveEmptyStageFolder CStr(entry("workdir"))
     Next member
     Exit Sub
@@ -900,12 +926,40 @@ Rollback:
 End Sub
 
 Private Function PriorExports(ByVal outputFolder As String, ByVal stem As String) As Collection
-    Dim stepItem As Object, found As Collection
-    Set found = New Collection
-    For Each stepItem In fs.GetFolder(outputFolder).Files
-        If IsPriorExport(CStr(stepItem.Name), stem) Then found.Add CStr(stepItem.Path)
-    Next stepItem
-    Set PriorExports = found
+    Dim stepItem As Object, found As Collection, idx As Object, existingName As String, splitAt As Long, candidate As String
+    If Not priorIndex.Exists(outputFolder) Then
+        Set idx = CreateObject("Scripting.Dictionary")
+        idx.CompareMode = vbTextCompare
+        For Each stepItem In fs.GetFolder(outputFolder).Files
+            If CancelPending() Then
+                Set PriorExports = New Collection
+                Exit Function
+            End If
+            existingName = stepItem.Name
+            splitAt = InStrRev(existingName, " - ")
+            If splitAt > 1 Then
+                If LCase$(Mid$(existingName, splitAt + 3, 9)) = "conflict " Then splitAt = InStrRev(existingName, " - ", splitAt - 1)
+                If splitAt > 1 Then
+                    candidate = Left$(existingName, splitAt - 1)
+                    If IsPriorExport(existingName, candidate) Then
+                        If Not idx.Exists(candidate) Then
+                            Set found = New Collection
+                            idx.Add candidate, found
+                        End If
+                        Set found = idx(candidate)
+                        found.Add CStr(stepItem.Path)
+                    End If
+                End If
+            End If
+        Next
+        priorIndex.Add outputFolder, idx
+    End If
+    Set idx = priorIndex(outputFolder)
+    If idx.Exists(stem) Then
+        Set PriorExports = idx(stem)
+    Else
+        Set PriorExports = New Collection
+    End If
 End Function
 
 Private Function IsPriorExport(ByVal fileName As String, ByVal stem As String) As Boolean
@@ -1070,7 +1124,7 @@ Private Function SelectDestination() As String
     If Not PromptDrawingCheck(checkDrawings) Then Exit Function
     Set shell = CreateObject("Shell.Application")
     Do
-        Set selected = shell.BrowseForFolder(0, "Select a folder or paste its full path into the folder field." & vbCrLf & SUPPORT_NOTE, &H51, 0)
+        Set selected = shell.BrowseForFolder(0, "Select a destination. Click OK to run the STEP export." & vbCrLf & SUPPORT_NOTE, &H51, 0)
         If selected Is Nothing Then Exit Function
         candidate = selected.Self.Path
         If fs.FolderExists(candidate) Then
@@ -1104,11 +1158,14 @@ Private Function NativeFolderPicker(ByRef handled As Boolean) As String
     RequireHR VTableCall(dialog, 0, CLngPtr(VarPtr(customIID)), CLngPtr(VarPtr(customDialog))), "QueryInterface IFileDialogCustomize"
     If customDialog = 0 Then Err.Raise 5, , "Folder dialog customization unavailable."
     labelText = "Check drawings for weld symbols"
-    explanation = "Significantly increases export time but improves weldment classification accuracy, particularly for older designs."
+    explanation = "Improves weldment classification accuracy for older designs but significantly increases export time."
+    labelText = labelText & ". " & explanation
+    Dim runLabel As String
+    runLabel = "Select Folder and Run Export"
+    RequireHR VTableCall(dialog, 18, CLngPtr(StrPtr(runLabel))), "SetOkButtonLabel"
     cancellation = "Press Esc during export to stop at a safe point."
     support = SUPPORT_NOTE
     RequireHR VTableCall(customDialog, 8, CLng(1001), CLngPtr(StrPtr(labelText)), CLng(0)), "AddCheckButton"
-    RequireHR VTableCall(customDialog, 11, CLng(1002), CLngPtr(StrPtr(explanation))), "AddText"
     RequireHR VTableCall(customDialog, 11, CLng(1003), CLngPtr(StrPtr(cancellation))), "AddText"
     RequireHR VTableCall(customDialog, 11, CLng(1004), CLngPtr(StrPtr(support))), "Add support text"
     hr = VTableCall(dialog, 3, CLngPtr(GetActiveWindow()))
@@ -1186,3 +1243,163 @@ Private Sub ResolveAssembly(ByVal doc As SldWorks.ModelDoc2)
     End If
 End Sub
 
+
+' Use a modal dialog with a read-only, scrollable edit control. No UserForm dependency.
+Public Function ValidationProc(ByVal h As LongPtr, ByVal msg As Long, ByVal wp As LongPtr, ByVal lp As LongPtr) As LongPtr
+    Dim bounds(0 To 3) As Long, child As LongPtr
+    On Error GoTo Unavailable
+    Select Case msg
+        Case &H110 ' WM_INITDIALOG
+            SetWindowTextW h, StrPtr("STEP Export Cancelled")
+            GetClientRect h, bounds(0)
+            child = CreateWindowExW(&H200, StrPtr("EDIT"), StrPtr(validationText), &H50210844, 8, 8, bounds(2) - 16, bounds(3) - 52, h, 10, 0, 0)
+            If child = 0 Then GoTo Unavailable
+            child = CreateWindowExW(0, StrPtr("BUTTON"), StrPtr("OK"), &H50010001, bounds(2) - 98, bounds(3) - 38, 90, 30, h, 1, 0, 0)
+            If child = 0 Then GoTo Unavailable
+            ValidationProc = 1
+        Case &H10, &H111
+            If msg = &H10 Or (wp And &HFFFF&) = 1 Or (wp And &HFFFF&) = 2 Then
+                EndDialog h, 1
+                ValidationProc = 1
+            End If
+    End Select
+    Exit Function
+Unavailable:
+    EndDialog h, 0
+End Function
+
+Private Sub ShowValidation()
+    Dim tpl(0 To 11) As Integer, pos As Long
+    ' DLGTEMPLATE, caption, system menu, modal frame and DS_CENTER.
+    tpl(0) = &H801: tpl(1) = &H80C8: tpl(7) = 340: tpl(8) = 205
+    validationText = "Correct these issues before running the export again." & vbCrLf & _
+        "No STEP files were published or archived." & vbCrLf & SUPPORT_NOTE & vbCrLf & _
+        "Log: " & reportPath & vbCrLf & vbCrLf & validationText
+    If DialogBoxIndirectParamW(0, tpl(0), GetActiveWindow(), AddressOf ValidationProc, 0) = 1 Then Exit Sub
+    For pos = 1 To Len(validationText) Step 800
+        MsgBox Mid$(validationText, pos, 800) & vbCrLf & SUPPORT_NOTE, vbCritical, "STEP Export Cancelled"
+    Next
+End Sub
+
+Private Sub BlockExport(ByVal model As String, ByVal issue As String)
+    validationText = validationText & model & " - " & issue & vbCrLf
+    RecordFailure model & " | " & issue
+End Sub
+
+Private Sub CheckProblems(ByVal doc As SldWorks.ModelDoc2)
+    Dim ext As SldWorks.ModelDocExtension, features As Variant, codes As Variant, warnings As Variant
+    Dim feat As SldWorks.Feature, modelLabel As String, kind As String, detail As String, i As Long, count As Long
+    Set ext = doc.Extension
+    count = ext.GetWhatsWrongCount
+    If count = 0 Then Exit Sub
+    modelLabel = doc.GetTitle & " [" & doc.ConfigurationManager.ActiveConfiguration.Name & "]"
+    If CLng(ext.GetWhatsWrong(features, codes, warnings)) = 0 Then
+        BlockExport modelLabel, "Cannot read rebuild diagnostics"
+        Exit Sub
+    End If
+    For i = LBound(codes) To UBound(codes)
+        kind = IIf(CBool(warnings(i)), "Warning", "Error")
+        detail = "code " & codes(i)
+        If IsObject(features(i)) Then
+            Set feat = features(i)
+            If Not feat Is Nothing Then detail = feat.Name & " (" & detail & ")"
+        ElseIf VarType(features(i)) = vbString Then
+            detail = features(i) & " (" & detail & ")"
+        End If
+        BlockExport modelLabel, kind & " - " & detail
+    Next
+End Sub
+
+Private Sub CheckConfiguration(ByVal doc As SldWorks.ModelDoc2, ByVal wanted As String)
+    Dim original As String, switched As Boolean, modelLabel As String
+    On Error GoTo Problem
+    modelLabel = doc.GetTitle & " [" & wanted & "]"
+    original = doc.ConfigurationManager.ActiveConfiguration.Name
+    switched = StrComp(original, wanted, vbTextCompare) <> 0
+    If switched Then
+        If CLng(doc.ShowConfiguration2(wanted)) = 0 Then Err.Raise 5, , "Cannot select configuration"
+    End If
+    If switched Or doc.Extension.NeedsRebuild2 <> 0 Then
+        If CLng(doc.ForceRebuild3(False)) = 0 Then BlockExport modelLabel, "Rebuild failed"
+    End If
+    CheckProblems doc
+Restore:
+    If switched Then
+        On Error GoTo RestoreFailed
+        If CLng(doc.ShowConfiguration2(original)) = 0 Then Err.Raise 5, , "Cannot restore " & original
+        If CLng(doc.ForceRebuild3(False)) = 0 Then BlockExport doc.GetTitle, "Restore rebuild failed: " & original
+    End If
+    Exit Sub
+Problem:
+    BlockExport modelLabel, "Validation failed: " & Err.Description
+    Resume Restore
+RestoreFailed:
+    BlockExport modelLabel, "Configuration restore failed: " & Err.Description
+End Sub
+
+Private Sub ValidateTree(ByVal root As SldWorks.ModelDoc2)
+    Dim asmDoc As SldWorks.AssemblyDoc, components As Variant, c As SldWorks.Component2
+    Dim doc As SldWorks.ModelDoc2, checks As Object, jobs As New Collection, configs As New Collection
+    Dim i As Long, key As String, cfg As Variant, path As String, ok As Long
+    Set asmDoc = root
+    Set checks = CreateObject("Scripting.Dictionary")
+    checks.CompareMode = vbTextCompare
+    LogLine "PREFLIGHT", "Rebuilding assembly and checking referenced and active configurations"
+    ok = CLng(root.ForceRebuild3(False))
+    components = asmDoc.GetComponents(False)
+    ' Snapshot before switching any configuration. Never change Component2.ReferencedConfiguration.
+    If IsArray(components) Then
+        For i = LBound(components) To UBound(components)
+            If CancelPending() Then Exit Sub
+            Set c = components(i)
+            If CLng(c.IsSuppressed) = 0 Then
+                Set doc = c.GetModelDoc2
+                If doc Is Nothing Then
+                    BlockExport c.Name2, "Cannot inspect unloaded component"
+                Else
+                    path = doc.GetPathName
+                    If Len(path) = 0 Then path = c.Name2
+                    For Each cfg In Array(c.ReferencedConfiguration, doc.ConfigurationManager.ActiveConfiguration.Name)
+                        key = path & "|" & cfg
+                        If Not checks.Exists(key) Then
+                            checks.Add key, True
+                            jobs.Add doc
+                            configs.Add CStr(cfg)
+                        End If
+                    Next
+                End If
+            End If
+        Next
+    End If
+    components = Empty
+    For i = 1 To jobs.Count
+        If CancelPending() Then Exit Sub
+        CheckConfiguration jobs(i), CStr(configs(i))
+    Next
+    If root.Extension.NeedsRebuild2 <> 0 Or ok = 0 Then ok = CLng(root.ForceRebuild3(False))
+    If ok = 0 Then BlockExport root.GetTitle, "Assembly rebuild failed"
+    CheckProblems root
+    LogLine "PREFLIGHT", "Component configurations=" & jobs.Count & " | issues=" & failed
+End Sub
+
+Private Sub CleanProcessorHeader(ByVal stagedPath As String)
+    Dim errPath As String, stream As Object, headerLine As Variant, content As String, expected As String
+    On Error GoTo KeepFile
+    errPath = Left$(stagedPath, Len(stagedPath) - 5) & ".err"
+    If Not fs.FileExists(errPath) Then Exit Sub
+    If fs.GetFile(errPath).Size > 8192 Then GoTo KeepFile
+    Set stream = fs.OpenTextFile(errPath, 1)
+    content = stream.ReadAll
+    stream.Close
+    For Each headerLine In Split(Replace(content, vbCrLf, vbLf), vbLf)
+        If Len(Trim$(headerLine)) > 0 Then expected = expected & Trim$(headerLine) & vbLf
+    Next
+    If expected <> "SolidWorks Corporation - STEP Processor Error Log" & vbLf & String$(54, "_") & vbLf & _
+        "STEP Post Processor" & vbLf & String$(19, "_") & vbLf & "STEP File Name: " & stagedPath & vbLf Then GoTo KeepFile
+    fs.DeleteFile errPath, False
+    LogLine "CLEANUP", "Removed header-only processor log: " & errPath
+    Exit Sub
+KeepFile:
+    On Error Resume Next
+    LogLine "NOTICE", "Retained STEP diagnostics: " & errPath & " | " & SUPPORT_NOTE
+End Sub

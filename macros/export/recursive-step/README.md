@@ -1,14 +1,28 @@
 # Recursive STEP Export
 
-Version 5.6.1. SOLIDWORKS VBA7 (64-bit).
+Official Beta 0.1.0-beta. SOLIDWORKS VBA7 (64-bit).
 
 ## Run
 
-1. Open a resolved assembly in SOLIDWORKS.
+1. Open an assembly in normal editing mode in SOLIDWORKS.
 2. Open the VBA macro editor and create or edit a macro. Import `Recursive_STEP_Export.bas` as a standard module, with the SOLIDWORKS type libraries referenced. Remove any older copy of the module to avoid duplicate entry points.
-3. Run `main`. Select an existing destination folder and optionally check drawings for weld symbols in the same dialog (off by default). Press Esc during export to request a safe stop.
+3. Run `main`. Select an existing destination folder and optionally check drawings for weld symbols in the same dialog (off by default). Choose **Select Folder and Run Export**. Press Esc during export to request a safe stop.
 
 Exports are named `<model name> - YYYYMMDD.STEP`. The macro verifies the STEP header and end marker, retries failures, and preserves existing outputs until verified replacements are installed. It skips suppressed components, Toolbox parts, duplicate external paths, duplicate virtual parts, and promoted and virtual assembly occurrences (while traversing their children). The active top-level assembly is exported. It captures the loaded active configuration before activation, restores it if activation changes it, rebuilds after a restoration, verifies the active configuration immediately before STEP export, and does not save native CAD documents. An export log is written to the destination.
+
+## Beta checks and limitations
+
+The macro resolves lightweight components, forces a rebuild, and checks each unique loaded model and active or referenced configuration in the unsuppressed assembly tree. It may temporarily switch configurations and rebuild in memory. It attempts to restore each original configuration. An out-of-date status triggers a rebuild. Remaining SOLIDWORKS What's Wrong warnings or errors, failed rebuilds and inability to inspect a required component stop the batch. There is no separate missing-reference scan. Review the scrollable list and log, correct the issues and rerun. A validation failure before staging leaves only the run log. A late validation failure can leave staged files for inspection. No publication occurs in either case.
+
+Use one writer per destination. Existing names are indexed once per folder when publishing. Only verified replacements qualify for cleanup of the matching English header-only STEP processor log. Other diagnostics and recovery files remain in the staging tree. Please notify Kasey Groen of any issues with this macro.
+
+### Acceptance checklist for SOLIDWORKS
+
+Compile in the VBA editor and use a test destination with copies of earlier exports. Confirm a stale clean assembly rebuilds and succeeds. Introduce a yellow feature warning and red mate error in different nested models, then confirm both appear in the popup and log and existing files remain untouched. Repeat with multiple referenced configurations, a suppressed component and a long list. Check configuration restoration. Test Esc, both drawing settings, same-day and older archives, conflicts and retained diagnostic files. Compare representative STEP geometry and counts to the source assembly.
+
+### Baseline and verification
+
+The December 18 version 5.6.1 run took 43m45s with drawing checks enabled. It verified 313 parts, 38 assemblies and 37 weldments and archived 388 prior exports with no retries or failures. Staging finished after 42m19s. The folder index targets publication cost. Mandatory validation adds work. No Beta timing or SOLIDWORKS runtime result is available yet. Static checks and independent filename and cleanup simulations do not establish CAD geometry accuracy.
 
 ## Validation
 
