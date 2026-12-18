@@ -1,4 +1,4 @@
-Attribute VB_Name = "RecursiveSTEPExportV53"
+Attribute VB_Name = "RecursiveSTEPExportV54"
 Option Explicit
 
 ' SOLIDWORKS VBA7 (64-bit). Run from a resolved/supported assembly mode.
@@ -20,8 +20,8 @@ Private app As SldWorks.SldWorks
 Private fs As Object, seen As Object, names As Object
 Private queue As Collection, visibleDocs As Collection, virtualDocs As Collection
 Private folder As String, suffix As String, stage As String, reportPath As String
-Private partsFolder As String, assembliesFolder As String
-Private partsStage As String, assembliesStage As String
+Private partsFolder As String, assembliesFolder As String, weldmentsFolder As String
+Private partsStage As String, assembliesStage As String, weldmentsStage As String
 Private report As Object
 Private timer As LongPtr, noButton As LongPtr, dialogText As String
 Private clicked As LongPtr, busy As Boolean
@@ -52,7 +52,7 @@ Public Sub main()
     toolboxSkipped = 0: promotedSkipped = 0: virtualSkipped = 0
     suppressedSkipped = 0: duplicateSkipped = 0: virtualExported = 0
     stage = "": reportPath = "": Set report = Nothing
-    partsStage = "": assembliesStage = ""
+    partsStage = "": assembliesStage = "": weldmentsStage = ""
     stamp = Format$(Now, "yyyymmdd_hhnnss")
     candidate = fs.BuildPath(folder, "STEP Export Log - " & stamp & ".txt")
     i = 1
@@ -62,18 +62,22 @@ Public Sub main()
     Loop
     reportPath = candidate
     Set report = fs.CreateTextFile(reportPath, False, True)
-    LogLine "START", "Version 5.3 | " & root.GetTitle & " | destination=" & folder
+    LogLine "START", "Version 5.4 | " & root.GetTitle & " | destination=" & folder
     partsFolder = fs.BuildPath(folder, "Parts")
-    assembliesFolder = fs.BuildPath(folder, "Assemblies and Weldments")
+    assembliesFolder = fs.BuildPath(folder, "Assemblies")
+    weldmentsFolder = fs.BuildPath(folder, "Weldments")
     If Not fs.FolderExists(partsFolder) Then fs.CreateFolder partsFolder
     If Not fs.FolderExists(assembliesFolder) Then fs.CreateFolder assembliesFolder
-    LogLine "DESTINATIONS", "Parts=" & partsFolder & " | Assemblies=" & assembliesFolder
+    If Not fs.FolderExists(weldmentsFolder) Then fs.CreateFolder weldmentsFolder
+    LogLine "DESTINATIONS", "Parts=" & partsFolder & " | Assemblies=" & assembliesFolder & " | Weldments=" & weldmentsFolder
     stage = fs.BuildPath(folder, "STEP_TEMP_" & fs.GetTempName)
     fs.CreateFolder stage
     partsStage = fs.BuildPath(stage, "Parts")
-    assembliesStage = fs.BuildPath(stage, "Assemblies and Weldments")
+    assembliesStage = fs.BuildPath(stage, "Assemblies")
+    weldmentsStage = fs.BuildPath(stage, "Weldments")
     fs.CreateFolder partsStage
     fs.CreateFolder assembliesStage
+    fs.CreateFolder weldmentsStage
     docs = app.GetDocuments
     If IsArray(docs) Then
         For i = LBound(docs) To UBound(docs)
@@ -115,6 +119,7 @@ Finish:
     If Len(stage) > 0 Then
         RemoveEmptyStageFolder partsStage
         RemoveEmptyStageFolder assembliesStage
+        RemoveEmptyStageFolder weldmentsStage
         If fs.FolderExists(stage) Then
             If fs.GetFolder(stage).Files.Count = 0 And fs.GetFolder(stage).SubFolders.Count = 0 Then
                 fs.DeleteFolder stage, False
@@ -129,7 +134,7 @@ Finish:
     Set queue = Nothing: Set visibleDocs = Nothing: Set virtualDocs = Nothing
     If Len(fatalMessage) > 0 Then summary = summary & vbCrLf & fatalMessage
     If Len(reportPath) > 0 Then summary = summary & vbCrLf & vbCrLf & "Log: " & reportPath
-    MsgBox summary, IIf(failed > 0, vbExclamation, vbInformation), "STEP Export V5.3"
+    MsgBox summary, IIf(failed > 0, vbExclamation, vbInformation), "STEP Export V5.4"
 End Sub
 
 Private Sub RemoveEmptyStageFolder(ByVal path As String)
@@ -288,7 +293,7 @@ End Sub
 
 Private Sub ExportWithRetry(ByVal doc As SldWorks.ModelDoc2, ByVal isV As Boolean)
     Dim target As String, tempFile As String, detail As String, cfg As String
-    Dim outputFolder As String, stagingFolder As String
+    Dim outputFolder As String, stagingFolder As String, weldmentReason As String
     Dim attempt As Long, reason As String
     On Error GoTo FailedSetup
     detail = doc.GetPathName
@@ -299,8 +304,16 @@ Private Sub ExportWithRetry(ByVal doc As SldWorks.ModelDoc2, ByVal isV As Boolea
             outputFolder = partsFolder
             stagingFolder = partsStage
         Case swDocASSEMBLY
-            outputFolder = assembliesFolder
-            stagingFolder = assembliesStage
+            weldmentReason = AssemblyWeldmentReason(doc, cfg)
+            If Len(weldmentReason) > 0 Then
+                outputFolder = weldmentsFolder
+                stagingFolder = weldmentsStage
+                LogLine "CLASSIFY WELDMENT", detail & " | " & weldmentReason
+            Else
+                outputFolder = assembliesFolder
+                stagingFolder = assembliesStage
+                LogLine "CLASSIFY ASSEMBLY", detail & " | no weldment property match"
+            End If
         Case Else
             Err.Raise 5, , "Unsupported export document type."
     End Select
@@ -333,6 +346,89 @@ Private Sub ExportWithRetry(ByVal doc As SldWorks.ModelDoc2, ByVal isV As Boolea
 FailedSetup:
     RecordFailure "Export setup | " & detail & " | VBA " & Err.Number & ": " & Err.Description
 End Sub
+
+Private Function AssemblyWeldmentReason(ByVal doc As SldWorks.ModelDoc2, ByVal cfg As String) As String
+    Dim mgr As SldWorks.CustomPropertyManager
+
+    ' Check file-level properties, then only the captured export configuration.
+    Set mgr = doc.Extension.CustomPropertyManager("")
+    AssemblyWeldmentReason = WeldmentPropertyReason(mgr, "Custom")
+    If Len(AssemblyWeldmentReason) > 0 Then Exit Function
+
+    Set mgr = doc.Extension.CustomPropertyManager(cfg)
+    AssemblyWeldmentReason = WeldmentPropertyReason(mgr, "Configuration=" & cfg)
+End Function
+
+Private Function WeldmentPropertyReason(ByVal mgr As SldWorks.CustomPropertyManager, ByVal scope As String) As String
+    Dim propNames As Variant, item As Variant
+    Dim field As String, value As String
+    Dim isFlag As Boolean
+
+    If mgr Is Nothing Then Err.Raise 5, , "Cannot read custom properties: " & scope
+    If mgr.Count = 0 Then Exit Function
+    propNames = mgr.GetNames
+    If Not IsArray(propNames) Then Err.Raise 5, , "Cannot enumerate custom properties: " & scope
+
+    For Each item In propNames
+        field = CStr(item)
+        isFlag = (StrComp(field, "IsAssyWeld", vbTextCompare) = 0)
+        If isFlag Or InStr(1, field, "Description", vbTextCompare) > 0 Then
+            value = ReadClassificationProperty(mgr, field, scope)
+            If isFlag Then
+                If Trim$(value) = "1" Then
+                    WeldmentPropertyReason = scope & " | " & field & "=1"
+                    Exit Function
+                End If
+            ElseIf ContainsWeldmentWord(value) Then
+                WeldmentPropertyReason = scope & " | " & field & " contains Weldment"
+                Exit Function
+            End If
+        End If
+    Next item
+End Function
+
+Private Function ReadClassificationProperty(ByVal mgr As SldWorks.CustomPropertyManager, _
+    ByVal field As String, ByVal scope As String) As String
+    Dim raw As String, evaluated As String, wasResolved As Boolean, linked As Boolean
+    Dim result As Long
+
+    ' The configuration is already loaded. Use cached access to avoid activating other configurations.
+    result = mgr.Get6(field, True, raw, evaluated, wasResolved, linked)
+    Select Case result
+        Case swCustomInfoGetResult_CachedValue, swCustomInfoGetResult_ResolvedValue
+            If CLng(wasResolved) <> 0 Or Len(evaluated) > 0 Then
+                ReadClassificationProperty = evaluated
+            Else
+                ReadClassificationProperty = raw
+            End If
+        Case Else
+            Err.Raise 5, , "Cannot read custom property " & field & " | " & scope & " | result=" & result
+    End Select
+End Function
+
+Private Function ContainsWeldmentWord(ByVal value As String) As Boolean
+    Dim pos As Long, afterWord As Long
+    Dim leftOK As Boolean, rightOK As Boolean
+    Const word As String = "Weldment"
+
+    pos = InStr(1, value, word, vbTextCompare)
+    Do While pos > 0
+        leftOK = True
+        rightOK = True
+        If pos > 1 Then leftOK = Not IsAlphaNumeric(Mid$(value, pos - 1, 1))
+        afterWord = pos + Len(word)
+        If afterWord <= Len(value) Then rightOK = Not IsAlphaNumeric(Mid$(value, afterWord, 1))
+        If leftOK And rightOK Then
+            ContainsWeldmentWord = True
+            Exit Function
+        End If
+        pos = InStr(afterWord, value, word, vbTextCompare)
+    Loop
+End Function
+
+Private Function IsAlphaNumeric(ByVal ch As String) As Boolean
+    IsAlphaNumeric = (ch Like "[A-Za-z0-9]")
+End Function
 
 Private Function ExportAttempt(ByVal doc As SldWorks.ModelDoc2, ByVal cfg As String, _
     ByVal tempFile As String, ByVal target As String, ByVal attempt As Long, _

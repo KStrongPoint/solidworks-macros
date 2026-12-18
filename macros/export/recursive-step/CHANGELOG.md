@@ -1,12 +1,19 @@
 # Changelog
 
+## 5.4
+- Create Parts, Assemblies and Weldments folders; route assemblies by either qualifying weldment property rule.
+- Inspect file-level and captured configuration custom properties using the evaluated value where available.
+- Match description property names case-insensitively and match Weldment as a case-insensitive whole word.
+- Log matching property and scope, isolate staging in all three categories, and retain prior export folders untouched.
+- Preserve V5.3 configuration recovery and export verification. SOLIDWORKS runtime test pending.
+
 ## 5.3
 - Restore the captured configuration if SOLIDWORKS changes it during activation.
 - Verify restoration success, rebuild the restored configuration, and recheck the active model and configuration immediately before STEP export.
 - Log expected/actual configuration names and restoration/rebuild results; fail closed if recovery cannot be verified.
 - Reject a retry if its forced rebuild fails, including after an earlier configuration restoration.
 - Preserve folder routing and no-native-save policy.
-- Static review only; SOLIDWORKS runtime test pending.
+- User reported the most recent export succeeded.
 
 ## 5.2
 - Create or reuse Parts and Assemblies and Weldments destination folders.
