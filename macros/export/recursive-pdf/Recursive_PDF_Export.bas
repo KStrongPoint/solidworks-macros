@@ -1,7 +1,7 @@
-Attribute VB_Name = "RecursivePDFDXFExportV024"
+Attribute VB_Name = "RecursivePDFDXFExportV025"
 Option Explicit
 
-' SOLIDWORKS VBA7 (64-bit) | 0.2.4-beta
+' SOLIDWORKS VBA7 (64-bit) | 0.2.5-beta
 ' Export PDF and DXF; never save native CAD documents or modify STEP files.
 Private Declare PtrSafe Function GetForegroundWindow Lib "user32.dll" () As LongPtr
 Private Declare PtrSafe Function GetAsyncKeyState Lib "user32.dll" (ByVal key As Long) As Integer
@@ -85,7 +85,7 @@ Public Sub main()
     p = fs.BuildPath(destination, "PDF and DXF Export Log - " & Format$(Now, "yyyymmdd_hhnnss") & ".txt")
     reportPath = AvailablePath(p)
     Set report = fs.CreateTextFile(reportPath, False, True)
-    LogLine "START", "Version 0.2.4-beta | " & root.GetPathName & " | destination=" & destination
+    LogLine "START", "Version 0.2.5-beta | " & root.GetPathName & " | destination=" & destination
     If Len(pickerIssue) > 0 Then LogLine "FOLDER PICKER FALLBACK", pickerIssue
     LogLine "OPTIONS", "Weld symbols=always | High Quality views | PDF=all sheets | DXF=one file per sheet"
     LogLine "SUPPORT", SUPPORT_NOTE
@@ -332,7 +332,7 @@ Private Function ComponentLeafName(ByVal instanceName As String) As String
 End Function
 
 Private Function DirectComponents(ByVal parentDoc As SldWorks.ModelDoc2, ByVal parentConfig As String) As Object
-    Dim cfg As SldWorks.Configuration, root As SldWorks.Component2, local As SldWorks.Component2
+    Dim cfg As SldWorks.Configuration, root As SldWorks.Component2, directComp As SldWorks.Component2
     Dim children As Variant, i As Long, index As Object, key As String
     If parentDoc Is Nothing Then Err.Raise 5, , "Containing assembly document unavailable."
     If parentDoc.GetType <> swDocASSEMBLY Then Err.Raise 5, , "Containing document is not an assembly."
@@ -347,10 +347,10 @@ Private Function DirectComponents(ByVal parentDoc As SldWorks.ModelDoc2, ByVal p
     If Not IsArray(children) Then Err.Raise 5, , "Cannot read direct components of containing configuration."
     Set index = CreateObject("Scripting.Dictionary"): index.CompareMode = vbTextCompare
     For i = LBound(children) To UBound(children)
-        Set local = children(i)
-        key = ComponentLeafName(local.Name2)
+        Set directComp = children(i)
+        key = ComponentLeafName(directComp.Name2)
         If index.Exists(key) Then Err.Raise 5, , "Ambiguous direct component name: " & key
-        index.Add key, local
+        index.Add key, directComp
     Next i
     Set DirectComponents = index
 End Function
@@ -377,7 +377,7 @@ End Function
 
 Private Function ExcludedInParentBOM(ByVal c As SldWorks.Component2, ByVal parentConfig As String, _
     ByVal parentDoc As SldWorks.ModelDoc2, ByRef directIndex As Object) As Boolean
-    Dim local As SldWorks.Component2, key As String, raw As Long, outerRaw As String
+    Dim directComp As SldWorks.Component2, key As String, raw As Long, outerRaw As String
     Dim ownerPath As String, info As String, activeCfg As String, detail As String
     On Error GoTo Unverified
     If parentDoc Is Nothing Then Err.Raise 5, , "Containing assembly document unavailable."
@@ -390,13 +390,13 @@ Private Function ExcludedInParentBOM(ByVal c As SldWorks.Component2, ByVal paren
     If directIndex Is Nothing Then Err.Raise 5, , "Containing component lookup was not completed."
     key = ComponentLeafName(c.Name2)
     If Not directIndex.Exists(key) Then Err.Raise 5, , "Direct component not found: " & key
-    Set local = directIndex(key)
-    If StrComp(local.GetPathName, c.GetPathName, vbTextCompare) <> 0 Then Err.Raise 5, , "Direct component model path does not match."
-    If StrComp(local.ReferencedConfiguration, c.ReferencedConfiguration, vbTextCompare) <> 0 Then Err.Raise 5, , "Direct component referenced configuration does not match."
-    raw = ReadBOMFlag(local, parentConfig)
+    Set directComp = directIndex(key)
+    If StrComp(directComp.GetPathName, c.GetPathName, vbTextCompare) <> 0 Then Err.Raise 5, , "Direct component model path does not match."
+    If StrComp(directComp.ReferencedConfiguration, c.ReferencedConfiguration, vbTextCompare) <> 0 Then Err.Raise 5, , "Direct component referenced configuration does not match."
+    raw = ReadBOMFlag(directComp, parentConfig)
     outerRaw = OuterBOMDiagnostic(c, parentConfig)
     ExcludedInParentBOM = (raw <> 0)
-    LogLine "BOM CHECK", info & " | local=" & local.Name2 & " | local raw=" & raw & _
+    LogLine "BOM CHECK", info & " | local=" & directComp.Name2 & " | local raw=" & raw & _
         " | outer raw=" & outerRaw & " | excluded=" & CStr(ExcludedInParentBOM)
     Exit Function
 Unverified:
