@@ -1,4 +1,4 @@
-Attribute VB_Name = "RecursiveSTEPExportV54"
+Attribute VB_Name = "RecursiveSTEPExportV55"
 Option Explicit
 
 ' SOLIDWORKS VBA7 (64-bit). Run from a resolved/supported assembly mode.
@@ -16,6 +16,10 @@ Private Declare PtrSafe Function IsWindowEnabled Lib "user32" (ByVal hwnd As Lon
 Private Declare PtrSafe Function PostMessageA Lib "user32" (ByVal hwnd As LongPtr, ByVal msg As Long, ByVal wp As LongPtr, ByVal lp As LongPtr) As Long
 
 
+Private Declare PtrSafe Function TaskDialogIndirect Lib "comctl32.dll" (ByRef config As Byte, ByRef button As Long, ByRef radio As Long, ByRef checked As Long) As Long
+Private Declare PtrSafe Function GetActiveWindow Lib "user32" () As LongPtr
+Private Declare PtrSafe Sub CopyMemory Lib "kernel32" Alias "RtlMoveMemory" (ByRef dest As Any, ByRef source As Any, ByVal bytes As LongPtr)
+
 Private app As SldWorks.SldWorks
 Private fs As Object, seen As Object, names As Object
 Private queue As Collection, visibleDocs As Collection, virtualDocs As Collection
@@ -28,6 +32,8 @@ Private clicked As LongPtr, busy As Boolean
 Private declined As Long, exported As Long, failed As Long, recovered As Long
 Private toolboxSkipped As Long, promotedSkipped As Long, virtualSkipped As Long
 Private suppressedSkipped As Long, duplicateSkipped As Long, virtualExported As Long
+Private checkDrawings As Boolean
+Private drawingsChecked As Long, drawingsMissing As Long, drawingsFailed As Long, drawingsMatched As Long
 
 Public Sub main()
     Dim root As SldWorks.ModelDoc2, cfg As SldWorks.Configuration
@@ -39,6 +45,8 @@ Public Sub main()
     Set root = app.ActiveDoc
     If root Is Nothing Then MsgBox "Open an assembly first.": Exit Sub
     If root.GetType <> swDocASSEMBLY Then MsgBox "Open an assembly first.": Exit Sub
+    checkDrawings = False
+    If Not PromptDrawingCheck(checkDrawings) Then Exit Sub
     Set fs = CreateObject("Scripting.FileSystemObject")
     folder = SelectDestination()
     If folder = "" Then Exit Sub
@@ -51,6 +59,7 @@ Public Sub main()
     exported = 0: failed = 0: declined = 0: recovered = 0
     toolboxSkipped = 0: promotedSkipped = 0: virtualSkipped = 0
     suppressedSkipped = 0: duplicateSkipped = 0: virtualExported = 0
+    drawingsChecked = 0: drawingsMissing = 0: drawingsFailed = 0: drawingsMatched = 0
     stage = "": reportPath = "": Set report = Nothing
     partsStage = "": assembliesStage = "": weldmentsStage = ""
     stamp = Format$(Now, "yyyymmdd_hhnnss")
@@ -62,7 +71,8 @@ Public Sub main()
     Loop
     reportPath = candidate
     Set report = fs.CreateTextFile(reportPath, False, True)
-    LogLine "START", "Version 5.4 | " & root.GetTitle & " | destination=" & folder
+    LogLine "START", "Version 5.5 | " & root.GetTitle & " | destination=" & folder
+    LogLine "OPTIONS", "Check drawings for weld symbols=" & CStr(checkDrawings)
     partsFolder = fs.BuildPath(folder, "Parts")
     assembliesFolder = fs.BuildPath(folder, "Assemblies")
     weldmentsFolder = fs.BuildPath(folder, "Weldments")
@@ -116,6 +126,14 @@ Finish:
               "  Suppressed occurrences: " & suppressedSkipped & vbCrLf & _
               "  Duplicate occurrences: " & duplicateSkipped & vbCrLf & _
               "Warnings declined: " & declined
+    If checkDrawings Then
+        summary = summary & vbCrLf & vbCrLf & _
+                  "Drawing weld-symbol check:" & vbCrLf & _
+                  "  Inspected: " & drawingsChecked & vbCrLf & _
+                  "  Weld symbol matches: " & drawingsMatched & vbCrLf & _
+                  "  Missing drawings: " & drawingsMissing & vbCrLf & _
+                  "  Inspection/close errors: " & drawingsFailed
+    End If
     If Len(stage) > 0 Then
         RemoveEmptyStageFolder partsStage
         RemoveEmptyStageFolder assembliesStage
@@ -134,8 +152,54 @@ Finish:
     Set queue = Nothing: Set visibleDocs = Nothing: Set virtualDocs = Nothing
     If Len(fatalMessage) > 0 Then summary = summary & vbCrLf & fatalMessage
     If Len(reportPath) > 0 Then summary = summary & vbCrLf & vbCrLf & "Log: " & reportPath
-    MsgBox summary, IIf(failed > 0, vbExclamation, vbInformation), "STEP Export V5.4"
+    MsgBox summary, IIf(failed > 0 Or drawingsFailed > 0, vbExclamation, vbInformation), "STEP Export V5.5"
 End Sub
+
+Private Function PromptDrawingCheck(ByRef enabled As Boolean) As Boolean
+    Dim title As String, instruction As String, explanation As String, checkboxText As String
+    Dim answer As VbMsgBoxResult
+    enabled = False
+    title = "STEP Export Options"
+    instruction = "Optional weldment classification"
+    checkboxText = "Check drawings for weld symbols"
+    explanation = "This significantly increases export time, but improves classification accuracy for older assemblies and weldments." & vbCrLf & _
+                  "Only assemblies that do not match the custom-property rules are checked. Part files are never checked."
+#If Win64 Then
+    ' TASKDIALOGCONFIG is byte-packed (160 bytes on x64); VBA UDTs insert padding.
+    ' Build the native structure explicitly to keep this a single-module macro.
+    Dim config(0 To 159) As Byte
+    Dim size As Long, flags As Long, buttons As Long, defaultButton As Long
+    Dim p As LongPtr, hr As Long, pressed As Long, radio As Long, checked As Long
+    On Error GoTo Fallback
+    size = 160
+    flags = &H8              ' TDF_ALLOW_DIALOG_CANCELLATION
+    buttons = &H9            ' TDCBF_OK_BUTTON | TDCBF_CANCEL_BUTTON
+    defaultButton = 1        ' IDOK
+    CopyMemory config(0), size, 4
+    p = GetActiveWindow(): CopyMemory config(4), p, 8
+    CopyMemory config(20), flags, 4
+    CopyMemory config(24), buttons, 4
+    p = StrPtr(title): CopyMemory config(28), p, 8
+    p = StrPtr(instruction): CopyMemory config(44), p, 8
+    p = StrPtr(explanation): CopyMemory config(52), p, 8
+    CopyMemory config(72), defaultButton, 4
+    p = StrPtr(checkboxText): CopyMemory config(92), p, 8
+    hr = TaskDialogIndirect(config(0), pressed, radio, checked)
+    If hr <> 0 Then GoTo Fallback
+    If pressed = 1 Then
+        enabled = (checked <> 0)
+        PromptDrawingCheck = True
+    End If
+    Exit Function
+Fallback:
+    ' A host without Common Controls v6 still offers the same explicit opt-in.
+    On Error GoTo 0
+#End If
+    answer = MsgBox(checkboxText & "?" & vbCrLf & vbCrLf & explanation, vbYesNoCancel Or vbQuestion Or vbDefaultButton2, title)
+    If answer = vbCancel Then Exit Function
+    enabled = (answer = vbYes)
+    PromptDrawingCheck = True
+End Function
 
 Private Sub RemoveEmptyStageFolder(ByVal path As String)
     On Error Resume Next
@@ -305,6 +369,9 @@ Private Sub ExportWithRetry(ByVal doc As SldWorks.ModelDoc2, ByVal isV As Boolea
             stagingFolder = partsStage
         Case swDocASSEMBLY
             weldmentReason = AssemblyWeldmentReason(doc, cfg)
+            If Len(weldmentReason) = 0 And checkDrawings Then
+                weldmentReason = DrawingWeldmentReason(doc)
+            End If
             If Len(weldmentReason) > 0 Then
                 outputFolder = weldmentsFolder
                 stagingFolder = weldmentsStage
@@ -312,7 +379,7 @@ Private Sub ExportWithRetry(ByVal doc As SldWorks.ModelDoc2, ByVal isV As Boolea
             Else
                 outputFolder = assembliesFolder
                 stagingFolder = assembliesStage
-                LogLine "CLASSIFY ASSEMBLY", detail & " | no weldment property match"
+                LogLine "CLASSIFY ASSEMBLY", detail & " | no qualifying weldment match"
             End If
         Case Else
             Err.Raise 5, , "Unsupported export document type."
@@ -357,6 +424,93 @@ Private Function AssemblyWeldmentReason(ByVal doc As SldWorks.ModelDoc2, ByVal c
 
     Set mgr = doc.Extension.CustomPropertyManager(cfg)
     AssemblyWeldmentReason = WeldmentPropertyReason(mgr, "Configuration=" & cfg)
+End Function
+
+Private Function DrawingWeldmentReason(ByVal doc As SldWorks.ModelDoc2) As String
+    Dim modelPath As String, drawingPath As String, title As String, detail As String
+    Dim drawing As SldWorks.ModelDoc2, drawingDoc As SldWorks.DrawingDoc
+    Dim e As Long, w As Long, openedHere As Boolean, found As Boolean
+    On Error GoTo ScanFailed
+    ' Defensive guard; the caller only invokes this for assemblies without property matches.
+    If Not checkDrawings Or doc.GetType <> swDocASSEMBLY Then Exit Function
+    modelPath = doc.GetPathName
+    detail = doc.GetTitle
+    If Len(modelPath) = 0 Then
+        drawingsMissing = drawingsMissing + 1
+        LogLine "DRAWING MISSING", detail & " | model has no saved path"
+        Exit Function
+    End If
+    drawingPath = fs.BuildPath(fs.GetParentFolderName(modelPath), fs.GetBaseName(modelPath) & ".SLDDRW")
+    If Not fs.FileExists(drawingPath) Then
+        drawingsMissing = drawingsMissing + 1
+        LogLine "DRAWING MISSING", drawingPath
+        Exit Function
+    End If
+
+    LogLine "DRAWING CHECK", drawingPath
+    Set drawing = app.GetOpenDocumentByName(drawingPath)
+    If drawing Is Nothing Then
+        Set drawing = app.OpenDoc6(drawingPath, swDocDRAWING, swOpenDocOptions_Silent Or swOpenDocOptions_ReadOnly, "", e, w)
+        LogLine "DRAWING OPEN", drawingPath & " | error=" & e & " | warning=" & w
+        If drawing Is Nothing Then Err.Raise 5, , "Cannot open drawing. Error=" & e & ", warning=" & w
+        If StrComp(drawing.GetPathName, drawingPath, vbTextCompare) <> 0 Then Err.Raise 5, , "Unexpected drawing returned by OpenDoc6."
+        openedHere = True
+        title = drawing.GetTitle
+        If e <> 0 Then Err.Raise 5, , "Drawing open reported error=" & e
+    End If
+    If drawing.GetType <> swDocDRAWING Then Err.Raise 5, , "Opened document is not a drawing."
+    If StrComp(drawing.GetPathName, drawingPath, vbTextCompare) <> 0 Then Err.Raise 5, , "Drawing path does not match requested file."
+    Set drawingDoc = drawing
+    found = DrawingHasWeldSymbol(drawingDoc)
+    drawingsChecked = drawingsChecked + 1
+    If found Then
+        drawingsMatched = drawingsMatched + 1
+        LogLine "DRAWING WELD SYMBOL", drawingPath
+        DrawingWeldmentReason = "Native weld symbol found in " & drawingPath
+    Else
+        LogLine "DRAWING NO WELD SYMBOL", drawingPath
+    End If
+    GoTo Cleanup
+
+ScanFailed:
+    drawingsFailed = drawingsFailed + 1
+    detail = "VBA " & Err.Number & ": " & Err.Description
+    On Error Resume Next
+    LogLine "DRAWING CHECK FAILED", drawingPath & " | " & detail & " | export as ordinary assembly"
+Cleanup:
+    On Error Resume Next
+    Set drawingDoc = Nothing
+    If openedHere And Len(title) > 0 Then
+        Err.Clear
+        app.CloseDoc title
+        If Err.Number <> 0 Then
+            drawingsFailed = drawingsFailed + 1
+            LogLine "DRAWING CLOSE FAILED", drawingPath & " | " & Err.Description
+        End If
+    End If
+    Set drawing = Nothing
+End Function
+
+Private Function DrawingHasWeldSymbol(ByVal drawing As SldWorks.DrawingDoc) As Boolean
+    Dim sheets As Variant, views As Variant, i As Long, j As Long
+    Dim view As SldWorks.View, count As Long
+    sheets = drawing.GetViews
+    If Not IsArray(sheets) Then Err.Raise 5, , "Could not enumerate drawing sheets."
+    For i = LBound(sheets) To UBound(sheets)
+        views = sheets(i)
+        If Not IsArray(views) Then Err.Raise 5, , "Could not enumerate sheet views."
+        ' GetViews includes the sheet itself (index zero) as well as model views.
+        For j = LBound(views) To UBound(views)
+            Set view = views(j)
+            If view Is Nothing Then Err.Raise 5, , "Could not read drawing view."
+            count = view.GetWeldSymbolCount()
+            If count < 0 Then Err.Raise 5, , "Could not count weld symbols."
+            If count > 0 Then
+                DrawingHasWeldSymbol = True
+                Exit Function
+            End If
+        Next j
+    Next i
 End Function
 
 Private Function WeldmentPropertyReason(ByVal mgr As SldWorks.CustomPropertyManager, ByVal scope As String) As String

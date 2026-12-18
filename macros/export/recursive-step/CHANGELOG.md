@@ -1,5 +1,12 @@
 # Changelog
 
+## 5.5
+- Add default-off startup checkbox for optional drawing weld-symbol classification, with equivalent Yes/No/Cancel fallback if the Windows task dialog is unavailable.
+- Scan only assemblies without custom-property matches; check same-name adjacent drawings for native weld symbols on any sheet or view.
+- Reuse already-open drawings, otherwise open silently read-only and close without saving.
+- Log matches, missing drawings and inspection errors; retain export to Assemblies when evidence is unavailable.
+- Preserve V5.4 folder routing and export logic. Runtime testing pending.
+
 ## 5.4
 - Create Parts, Assemblies and Weldments folders; route assemblies by either qualifying weldment property rule.
 - Inspect file-level and captured configuration custom properties using the evaluated value where available.
