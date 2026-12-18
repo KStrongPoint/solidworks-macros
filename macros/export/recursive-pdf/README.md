@@ -1,17 +1,17 @@
 # Recursive PDF and DXF Export
 
-Test release 0.2.2-beta (2026-12-18). SOLIDWORKS VBA7 (64-bit).
+Test release 0.2.3-beta (2026-12-18). SOLIDWORKS VBA7 (64-bit).
 
 ## Run
 
 1. Open a saved assembly in normal editing mode. Import `Recursive_PDF_Export.bas` into a separate VBA macro project with the SOLIDWORKS and SOLIDWORKS Constant type libraries referenced.
 2. Run `main`. Select the same export root folder as Recursive STEP Export and click **Select Folder and Run Export**. The weld-symbol check is automatic. A standard folder picker is used if the modern picker is unavailable.
 3. Preflight checks all already-open drawings in the export queue. If any require closure, the macro stops before exporting or creating category folders and lists the drawings to close. Close them manually and rerun. Full paths and reasons are in the log.
-4. Review the completion summary and PDF and DXF Export Log. Press Esc while SOLIDWORKS is foregrounded to stop at a safe boundary.
+4. Review the completion summary and PDF and DXF Export Log. If eligible models lack matching drawings, the completion window lists assemblies and parts separately and offers Copy missing list. The complete list and expected drawing paths are in the log. If the dialog cannot open, the macro opens the text log instead. Press Esc while SOLIDWORKS is foregrounded to stop at a safe boundary.
 
 ## Scope and quality
 
-- Exports the drawing of the active top-level assembly and each unique external part and assembly in the active, unsuppressed tree. The drawing must have the same basename as the model and reside beside it. Missing drawings are logged. External promoted assemblies and Toolbox models are eligible if they have drawings; virtual assembly children are traversed.
+- Exports the drawing of the active top-level assembly and each unique external part and assembly in the active, unsuppressed tree. The drawing must have the same basename as the model and reside beside it. Missing drawings are reported at completion and logged with full paths. Suppressed and envelope components (including their subtrees), Toolbox parts, virtual parts, and parts explicitly excluded from their containing assembly's table-based BOM in its referenced configuration are skipped. Virtual assemblies are skipped but their eligible nonvirtual descendants are traversed. Assemblies excluded from a BOM remain eligible because this filter applies only to parts. Each component occurrence is checked before deduplication, so a part eligible in any visited occurrence is exported once. Eligibility check errors are logged as failures. External promoted assemblies are still eligible.
 - Scans native weld symbols on every associated drawing. Parts remain Parts. Assemblies are classified as weldments when model properties qualify or native drawing weld symbols are found.
 - Every sheet is inspected for draft-quality views. Draft views are converted to High Quality, preserving their effective display mode and shaded-edge setting where applicable. If quality cannot be verified, that drawing fails before export.
 - Drawings opened by the macro are opened silently/read-only and closed without saving. Already-open drawings that have only High Quality views can be exported, and their original sheet is restored. Already-open drawings needing conversion or whose view quality cannot be verified block the run during preflight. No files are exported until they are closed and the macro is rerun. A drawing newly opened by the user after preflight that needs conversion is logged as a failure and skipped without a prompt. SOLIDWORKS does not support reversing a precision conversion, so this protects in-memory user edits. No native SOLIDWORKS files are saved.
@@ -29,11 +29,15 @@ File-level and loaded active configuration properties follow Recursive STEP Expo
 
 Example (single-sheet): `Parts/PHND-081407 - 20261218.PDF` and `Parts/PHND-081407 - 20261218.DXF`.
 
-Multi-sheet example: one `PHND-081407 - 20261218.PDF`, with `PHND-081407 - Sheet 01 - 20261218.DXF`, `PHND-081407 - Sheet 02 - 20261218.DXF`, etc. The log maps each DXF to the actual sheet name. Date is captured once at run start. Existing outputs are preserved with numbered conflict suffixes. The STEP exporter and existing STEP files are untouched.
+Multi-sheet example: one `PHND-081407 - 20261218.PDF`, with `PHND-081407 - 20261218 - Sheet 01.DXF`, `PHND-081407 - 20261218 - Sheet 02.DXF`, etc. The log maps each DXF to the actual sheet name. Date is captured once at run start. Existing outputs are preserved with numbered conflict suffixes. The STEP exporter and existing STEP files are untouched.
 
 Each output is staged, checked for basic format markers and moved to the destination without overwriting. PDFs and DXFs are validated and published independently; a failure in one format does not prevent attempting the other. A cancellation or error can leave partial results and staged recovery files. The macro does not display interactive prompts during the export loop; it presents a preflight notice only when blocked, or a single completion summary otherwise. Silent SOLIDWORKS calls reduce native dialogs, but unexpected host dialogs remain a runtime-test item. Structural checks do not verify geometric accuracy, PDF page count, or DXF scale. Check warnings before releasing files.
 
 ## Beta test checklist
+
+- Test Toolbox, suppressed, envelope and BOM-excluded parts and virtual assemblies with external descendants. Verify an envelope assembly's children are skipped and the same part excluded in one configuration but included in another exports once. Verify BOM exclusion within nested assemblies whose referenced configurations differ from their active loaded configurations.
+- Verify all missing eligible drawings appear once in the grouped completion report, including the top-level assembly when applicable. Check the clipboard list and full paths in the log. Test a large missing list, a run with no missing drawings, and cancellation.
+- Verify a two-sheet drawing generates `PHND-080258 - 20261218 - Sheet 01.DXF` and `PHND-080258 - 20261218 - Sheet 02.DXF`; single-sheet DXF and PDFs retain the prior names.
 
 - Repeat the 0.2.1-beta test where all 59 drawings failed before saving. Check QUALITY SHEET, HIGH QUALITY, SAVE PDF, DXF SHEET and SAVE DXF entries. Compare the PDF count with successfully processed drawings and DXF count with their combined sheet count.
 - Start a multi-sheet drawing on its second sheet. Verify the correct sheet contents in each DXF, the already-active case on a single-sheet drawing, and restoration of the original sheet. A failed switch must never save the previous sheet under another name.
