@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.2-beta (2026-12-18)
+
+- Replace quality-check sheet activation with GetViews traversal after 59 activation failures in 0.2.1-beta. Verify sheet count and skip the sheet object in each group.
+- Reuse the active sheet where possible and verify its name after switching for DXF export and restoration. Log requested, previous and actual sheet names and activation results.
+- Log per-sheet view counts and conversion results. Use zero/nonzero checks for SOLIDWORKS Boolean results and read back the DXF sheet preference.
+- SOLIDWORKS compilation and runtime validation pending.
+
 ## 0.2.1-beta (2026-12-18)
 
 - Preflight checks every already-open drawing in the export queue, including views on inactive sheets.
