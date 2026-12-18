@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.4-beta (2026-12-18)
+
+- Skip promoted assembly occurrences after traversing eligible descendants, using the referenced configuration's BOM display property.
+- Evaluate part BOM exclusion in the direct containing assembly configuration; match the local component identity before reading its exclusion flag.
+- Log the full occurrence, parent file, parent and part configuration names, and direct and outer-context BOM flags for each checked part.
+- Report promoted assemblies separately. Preserve the existing eligibility, output and completion report behavior.
+- Runtime validation pending against the 0.2.3-beta test (57 PDFs, 58 DXFs, 10 missing drawings).
+
 ## 0.2.3-beta (2026-12-18)
 
 - Filter Toolbox parts, virtual parts/assemblies, BOM-excluded parts, envelopes and suppressed components. Continue through virtual assemblies to eligible external descendants.
