@@ -1,5 +1,14 @@
 # Changelog
 
+## 5.6
+- Combine folder selection and optional drawing check in the native Windows folder picker, retaining a compatibility fallback.
+- Stage all candidates before publishing; number all same-folder filename conflicts and warn in the summary.
+- Archive prior dated exports of the same stem in the same category, including conflicts, with unique OLD names.
+- Verify replacements before archiving; rollback publication errors and keep recoverable staging.
+- Add Esc cancellation at safe operation boundaries; log retained staging and cancellation.
+- Include Kasey Groen support notice in startup dialogs, log and summary/error messages.
+- Runtime validation pending.
+
 ## 5.5
 - Add default-off startup checkbox for optional drawing weld-symbol classification, with equivalent Yes/No/Cancel fallback if the Windows task dialog is unavailable.
 - Scan only assemblies without custom-property matches; check same-name adjacent drawings for native weld symbols on any sheet or view.

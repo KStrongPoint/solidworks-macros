@@ -1,12 +1,12 @@
 # Recursive STEP Export
 
-Version 5.5. SOLIDWORKS VBA7 (64-bit).
+Version 5.6. SOLIDWORKS VBA7 (64-bit).
 
 ## Run
 
 1. Open a resolved assembly in SOLIDWORKS.
 2. Open the VBA macro editor and create or edit a macro. Import `Recursive_STEP_Export.bas` as a standard module, with the SOLIDWORKS type libraries referenced. Remove any older copy of the module to avoid duplicate entry points.
-3. Run `main`. Choose whether to check drawings for weld symbols (off by default), then select an existing destination folder.
+3. Run `main`. Select an existing destination folder and optionally check drawings for weld symbols in the same dialog (off by default). Press Esc during export to request a safe stop.
 
 Exports are named `<model name> - YYYYMMDD.STEP`. The macro verifies the STEP header and end marker, retries failures, and preserves existing outputs until verified replacements are installed. It skips suppressed components, Toolbox parts, duplicate external paths, duplicate virtual parts, and promoted and virtual assembly occurrences (while traversing their children). The active top-level assembly is exported. It captures the loaded active configuration before activation, restores it if activation changes it, rebuilds after a restoration, verifies the active configuration immediately before STEP export, and does not save native CAD documents. An export log is written to the destination.
 
@@ -28,9 +28,21 @@ The log remains in the selected destination. Temporary staging is separate for a
 
 Version 5.2: the supplied SOLIDWORKS test log reported 99 verified exports (83 parts, 16 assemblies), one configuration mismatch failure and zero recovered retries. The destination split worked.
 
+## Conflicts, archiving and cancellation (5.6)
+
+All valid exports are staged separately before final publication. Models with the same output stem in the same destination folder receive " - conflict 01", " - conflict 02", etc. after the date. The final summary warns about conflicts and the log identifies each source and output. No conflict prompt interrupts export.
+
+Once all staged replacements in a filename group verify, prior dated STEP exports for that exact stem in that same category, including earlier conflict-numbered versions, are moved to that category's Archive subfolder. Each archive filename ends in " - OLD"; archive collisions use an additional numerical suffix before OLD. The macro does not archive unrelated files, other categories, or existing archives. If final publication fails, it attempts to return newly installed files to staging and restore prior files from Archive; rollback failures retain the recoverable files and are logged. If any member of a conflict group fails to stage, its prior exports are not touched and verified group members are retained in staging for recovery.
+
+Press Esc while SOLIDWORKS is foregrounded to cancel at a safe boundary. It does not abort an in-progress SOLIDWORKS save or publication transaction. If cancelled during staging, no new files are published or existing exports archived; verified staged files are retained. If cancelled during publication, the current group finishes and remaining staged files are retained. The final summary identifies cancellation and the log identifies the staging directory.
+
+The folder picker, log, failure entries and completion/error message contain the support instruction to notify Kasey Groen of any macro issues. VBA compile-time or host-level crashes cannot be intercepted by macro code.
+
+V5.6 requires SOLIDWORKS runtime testing: combined dialog and fallback, Esc cancellation before/during export and publication, same-stem conflicts, existing same-date and previous-date files, archive collisions, failures and rollback. Export staging requires additional disk space until publication completes.
+
 ## Optional drawing check (5.5)
 
-The startup options dialog has an unchecked "Check drawings for weld symbols" checkbox. It warns that drawing inspection significantly increases export time but improves classification accuracy for older assemblies and weldments. Cancel exits before export. If the host lacks the Windows TaskDialog API, a Yes/No/Cancel prompt provides the equivalent opt-in with No as the default.
+The folder picker includes an unchecked "Check drawings for weld symbols" checkbox and the explanation "Significantly increases export time but improves weldment classification accuracy, particularly for older designs." Cancel exits before export. If the modern Windows folder picker is unavailable, the old two-dialog flow is used: the TaskDialog checkbox (or equivalent Yes/No/Cancel prompt) followed by Browse for Folder.
 
 When enabled, only assemblies that fail both custom-property criteria are checked. The macro looks for a same-named .SLDDRW beside the assembly, reuses a drawing if already open, otherwise opens it silently and read-only. It examines native weld-symbol counts across all sheets and views, stopping at the first match. A match routes the assembly to Weldments. The macro closes only drawings it opened and never saves them. Part drawings are never opened for classification. Drawings stored elsewhere, missing drawings, and welding notes or hand-drawn symbols are not detected; missing or unreadable drawings are logged and the assembly still exports to Assemblies. Unreadable drawings and close errors are reported in the summary.
 
