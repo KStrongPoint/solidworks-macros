@@ -5,7 +5,8 @@
 - Inspect file-level and captured configuration custom properties using the evaluated value where available.
 - Match description property names case-insensitively and match Weldment as a case-insensitive whole word.
 - Log matching property and scope, isolate staging in all three categories, and retain prior export folders untouched.
-- Preserve V5.3 configuration recovery and export verification. SOLIDWORKS runtime test pending.
+- Preserve V5.3 configuration recovery and export verification.
+- Runtime test passed: 100 verified exports (83 parts, 11 assemblies, 6 weldments), zero failures, zero retries. All six weldments matched Description; IsAssyWeld-only and configuration-specific classification still need targeted runtime tests.
 
 ## 5.3
 - Restore the captured configuration if SOLIDWORKS changes it during activation.
