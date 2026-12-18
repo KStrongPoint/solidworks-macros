@@ -1,12 +1,12 @@
 # Recursive PDF Export
 
-Initial test release: 0.1.0-beta (2026-12-18). SOLIDWORKS VBA7 (64-bit).
+Test release 0.1.1-beta (2026-12-18). SOLIDWORKS VBA7 (64-bit).
 
 ## Run
 
 1. Open a saved assembly in normal editing mode. Import `Recursive_PDF_Export.bas` into a separate VBA macro project with the SOLIDWORKS and SOLIDWORKS Constant type libraries referenced.
-2. Run `main`. Choose the weld-symbol setting used for the STEP export.
-3. Select the same export root folder used by Recursive STEP Export.
+2. Run `main`. In the destination window, set **Check drawings for weld symbols** to match the STEP export. It starts unchecked.
+3. Select the same export root folder used by Recursive STEP Export and click **Select Folder and Run Export**. If Windows cannot show the combined picker, a separate options prompt appears before folder selection.
 4. Review the completion summary and PDF Export Log. Press Esc while SOLIDWORKS is foregrounded to stop at a safe boundary.
 
 ## What it exports
@@ -33,6 +33,8 @@ Example: `Parts/PHND-081407 - 20261218.PDF`. The date is the local date at the s
 Each PDF is initially saved in a temporary staging folder and checked for a PDF header and EOF marker before publication. This is a basic structural check, not proof of page content or geometry. If cancelled, previously published PDFs stay in place; any staged or failed output is retained in the recovery folder. Existing native documents are not saved, although resolving components and loading/activating drawings can affect the current session. Opening or export warnings are recorded; investigate warnings before releasing drawings.
 
 ## Beta test checklist
+
+- Confirm the checkbox starts unchecked on each run. Cancel the picker and confirm no files are created. Run with each setting and verify the log and classification of a drawing with only a weld symbol.
 
 - Compile in the SOLIDWORKS VBA editor and run against a test assembly containing a nested assembly, a weldment, repeated parts, a suppressed part and a missing drawing.
 - Confirm each existing drawing exports once, the top-level drawing is included and a multi-sheet PDF contains every sheet.
