@@ -1,47 +1,45 @@
-# Recursive PDF Export
+# Recursive PDF and DXF Export
 
-Test release 0.1.1-beta (2026-12-18). SOLIDWORKS VBA7 (64-bit).
+Test release 0.2.0-beta (2026-12-18). SOLIDWORKS VBA7 (64-bit).
 
 ## Run
 
 1. Open a saved assembly in normal editing mode. Import `Recursive_PDF_Export.bas` into a separate VBA macro project with the SOLIDWORKS and SOLIDWORKS Constant type libraries referenced.
-2. Run `main`. In the destination window, set **Check drawings for weld symbols** to match the STEP export. It starts unchecked.
-3. Select the same export root folder used by Recursive STEP Export and click **Select Folder and Run Export**. If Windows cannot show the combined picker, a separate options prompt appears before folder selection.
-4. Review the completion summary and PDF Export Log. Press Esc while SOLIDWORKS is foregrounded to stop at a safe boundary.
+2. Run `main`. Select the same export root folder as Recursive STEP Export and click **Select Folder and Run Export**. The weld-symbol check is automatic. A standard folder picker is used if the modern picker is unavailable.
+3. Review the completion summary and PDF and DXF Export Log. Press Esc while SOLIDWORKS is foregrounded to stop at a safe boundary.
 
-## What it exports
+## Scope and quality
 
-- The drawing for the active top-level assembly, all nested assemblies and all parts in its active, unsuppressed assembly tree. Duplicate model paths and drawing paths are exported only once.
-- A drawing is located by replacing the model's extension with `.SLDDRW` in the same folder. It exports all drawing sheets into one PDF. Differently named drawings or drawings stored elsewhere are not discovered.
-- Suppressed occurrences and virtual/unsaved components have no exportable external drawing path in this workflow; virtual assembly children are still traversed. Unlike the STEP exporter, external promoted assemblies and Toolbox parts are eligible when drawings exist.
-- Newly opened drawings are opened silently/read-only, and the macro attempts to close only these drawings. Already-open drawings are reused, including their in-memory edits. Native files are not saved.
+- Exports the drawing of the active top-level assembly and each unique external part and assembly in the active, unsuppressed tree. The drawing must have the same basename as the model and reside beside it. Missing drawings are logged. External promoted assemblies and Toolbox models are eligible if they have drawings; virtual assembly children are traversed.
+- Scans native weld symbols on every associated drawing. Parts remain Parts. Assemblies are classified as weldments when model properties qualify or native drawing weld symbols are found.
+- Every sheet is inspected for draft-quality views. Draft views are converted to High Quality, preserving their effective display mode and shaded-edge setting where applicable. If quality cannot be verified, that drawing fails before export.
+- Drawings opened by the macro are opened silently/read-only and closed without saving. Already-open drawings that have only High Quality views can be exported, and their original sheet is restored. Already-open drawings needing conversion are logged as failures; close those drawings before rerunning. SOLIDWORKS does not support reversing a precision conversion, so this protects in-memory user edits. No native SOLIDWORKS files are saved.
+- PDF export uses the documented all-sheet default of SaveAs with no ExportData object. DXF uses active-sheet-only export and one explicit activation per sheet. The macro temporarily sets the DXF active-sheet and mapping-dialog settings, then restores them. Other DXF export preferences (including mapping, scale, units, and version) are inherited from SOLIDWORKS. These DXFs are drawing-sheet exports, not sheet-metal flat patterns.
 
 ## Compatible output
 
-Select the same root as Recursive STEP Export. Existing folders are reused:
-
 | Folder | Drawing type |
 | --- | --- |
-| Parts | Part drawings, including parts modeled as weldments |
+| Parts | Part drawings, including weldments modeled as parts |
 | Assemblies | Ordinary assembly drawings |
-| Weldments | Assembly drawings with qualifying weldment properties or, when enabled, a native drawing weld symbol |
+| Weldments | Assembly drawings with qualifying weldment properties or native weld symbols |
 
-The file-level and loaded active configuration property rules are copied from Recursive STEP Export v1.0.0: `IsAssyWeld=1`, or whole-word `Weldment` in a property whose name contains `Description`. The optional weld-symbol inspection uses all drawing views. Use the same setting and model/configuration state for both macros. A model classification error is reported rather than silently misclassifying it.
+File-level and loaded active configuration properties follow Recursive STEP Export v1.0.0: `IsAssyWeld=1` or whole-word `Weldment` in a property whose name contains `Description`. Enable drawing weld-symbol checking in the separate STEP exporter if its classifications must match the PDF/DXF exporter.
 
-Example: `Parts/PHND-081407 - 20261218.PDF`. The date is the local date at the start of the run. A distinct existing file is never overwritten: if a target already exists, a ` - conflict 01` suffix (or next available number) follows the date, including same-day reruns. Previous PDFs are not archived in this beta. No STEP files are read, moved, deleted or written. A separate dated PDF export log in the root records candidate paths, classifications, missing drawings, warnings, failures and published files.
+Example (single-sheet): `Parts/PHND-081407 - 20261218.PDF` and `Parts/PHND-081407 - 20261218.DXF`.
 
-Each PDF is initially saved in a temporary staging folder and checked for a PDF header and EOF marker before publication. This is a basic structural check, not proof of page content or geometry. If cancelled, previously published PDFs stay in place; any staged or failed output is retained in the recovery folder. Existing native documents are not saved, although resolving components and loading/activating drawings can affect the current session. Opening or export warnings are recorded; investigate warnings before releasing drawings.
+Multi-sheet example: one `PHND-081407 - 20261218.PDF`, with `PHND-081407 - Sheet 01 - 20261218.DXF`, `PHND-081407 - Sheet 02 - 20261218.DXF`, etc. The log maps each DXF to the actual sheet name. Date is captured once at run start. Existing outputs are preserved with numbered conflict suffixes. The STEP exporter and existing STEP files are untouched.
+
+Each output is staged, checked for basic format markers and moved to the destination without overwriting. PDFs and DXFs are validated and published independently; a failure in one format does not prevent attempting the other. A cancellation or error can leave partial results and staged recovery files. Structural checks do not verify geometric accuracy, PDF page count, or DXF scale. Check warnings before releasing files.
 
 ## Beta test checklist
 
-- Confirm the checkbox starts unchecked on each run. Cancel the picker and confirm no files are created. Run with each setting and verify the log and classification of a drawing with only a weld symbol.
+- Compile in SOLIDWORKS VBA. Re-run the assembly from the 0.1.1-beta test (59 drawings opened; all failed during SetSheets). Confirm PDFs now publish and DXFs publish separately, with all candidate outcomes logged.
+- Open a drawing with several sheets, including a draft view on a non-active sheet. Close it and run the macro. Confirm the PDF contains every sheet, DXFs contain one sheet each, and visible geometry is high quality. Compare native drawing timestamps and display settings after reopening.
+- Test draft and precision drawings already open; confirm draft drawings are left unchanged and clearly logged, and precision drawings are exported with their original active sheet restored.
+- Confirm weld-symbol-only assemblies match the STEP exporter with its optional weld-symbol check enabled, and ordinary parts remain Parts.
+- Check duplicate models, missing drawings, two same-name source files, existing STEP/PDF/DXF files, repeat exports and Esc cancellation. Verify original DXF preferences restored. Inspect representative DXFs against drawing scale and layout.
 
-- Compile in the SOLIDWORKS VBA editor and run against a test assembly containing a nested assembly, a weldment, repeated parts, a suppressed part and a missing drawing.
-- Confirm each existing drawing exports once, the top-level drawing is included and a multi-sheet PDF contains every sheet.
-- Confirm Parts/Assemblies/Weldments placement against the STEP macro for both weld-symbol settings.
-- Test promoted assemblies, virtual assembly children, Toolbox parts, different source paths with the same filename, pre-existing PDFs, same-day reruns, already-open drawings, unwritable destinations and Esc cancellation.
-- Inspect representative PDFs and their sheets, review log warnings and confirm native CAD and existing STEP exports are unchanged.
-
-Static source review only; SOLIDWORKS VBA compilation and runtime validation are pending. Not approved for production use.
+Static source/API review only. SOLIDWORKS compilation and runtime tests of this release are pending. Not approved for production use.
 
 Please notify Kasey Groen of any issues with this macro.
