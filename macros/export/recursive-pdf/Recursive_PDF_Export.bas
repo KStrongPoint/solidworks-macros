@@ -1,7 +1,6 @@
-Attribute VB_Name = "RecursivePDFDXFExportV025"
 Option Explicit
 
-' SOLIDWORKS VBA7 (64-bit) | 0.2.5-beta
+' SOLIDWORKS VBA7 (64-bit) | 0.2.6-beta
 ' Export PDF and DXF; never save native CAD documents or modify STEP files.
 Private Declare PtrSafe Function GetForegroundWindow Lib "user32.dll" () As LongPtr
 Private Declare PtrSafe Function GetAsyncKeyState Lib "user32.dll" (ByVal key As Long) As Integer
@@ -38,7 +37,9 @@ Private Declare PtrSafe Function GlobalUnlock Lib "kernel32" (ByVal mem As LongP
 Private Declare PtrSafe Function GlobalFree Lib "kernel32" (ByVal mem As LongPtr) As LongPtr
 Private pickerIssue As String
 Private missingParts As Collection, missingAssemblies As Collection
-Private reportDisplayText As String, missingClipboardText As String
+Private reportDisplayText As String, missingClipboardText As String, brokenClipboardText As String
+Private brokenSheets As Collection, dimensionCheckIssues As Collection
+Private brokenDrawingCount As Long, brokenDimensionCount As Long, dimensionCheckedCount As Long, dimensionIncompleteCount As Long
 Private toolboxSkipped As Long, excludedSkipped As Long, envelopeSkipped As Long, promotedSkipped As Long
 Private virtualPartsSkipped As Long, virtualAssembliesSkipped As Long, unsavedSkipped As Long
 
@@ -56,13 +57,15 @@ Public Sub main()
     Dim cfg As SldWorks.Configuration, rootComp As SldWorks.Component2
     Dim item As Variant, folderName As Variant, e As Long, active As SldWorks.ModelDoc2
     Dim summary As String, detail As String, p As String
-    Dim preflightCount As Long, preflightList As String, missingReport As String, line As Variant
+    Dim preflightCount As Long, preflightList As String, missingReport As String, brokenReport As String, line As Variant
     On Error GoTo Fatal
     Set report = Nothing: stage = "": reportPath = ""
     exported = 0: dxfExported = 0: failed = 0: missing = 0: duplicates = 0
     suppressed = 0: virtualPartsSkipped = 0: virtualAssembliesSkipped = 0: unsavedSkipped = 0
     toolboxSkipped = 0: excludedSkipped = 0: envelopeSkipped = 0: promotedSkipped = 0: warnings = 0: collisions = 0
     Set missingParts = New Collection: Set missingAssemblies = New Collection
+    Set brokenSheets = New Collection: Set dimensionCheckIssues = New Collection
+    brokenDrawingCount = 0: brokenDimensionCount = 0: dimensionCheckedCount = 0: dimensionIncompleteCount = 0
     cancelRequested = False
     Set app = Application.SldWorks
     Set root = app.ActiveDoc
@@ -85,9 +88,9 @@ Public Sub main()
     p = fs.BuildPath(destination, "PDF and DXF Export Log - " & Format$(Now, "yyyymmdd_hhnnss") & ".txt")
     reportPath = AvailablePath(p)
     Set report = fs.CreateTextFile(reportPath, False, True)
-    LogLine "START", "Version 0.2.5-beta | " & root.GetPathName & " | destination=" & destination
+    LogLine "START", "Version 0.2.6-beta | " & root.GetPathName & " | destination=" & destination
     If Len(pickerIssue) > 0 Then LogLine "FOLDER PICKER FALLBACK", pickerIssue
-    LogLine "OPTIONS", "Weld symbols=always | High Quality views | PDF=all sheets | DXF=one file per sheet"
+    LogLine "OPTIONS", "Weld symbols=always | Broken dimensions=always | High Quality views | PDF=all sheets | DXF=one file per sheet"
     LogLine "SUPPORT", SUPPORT_NOTE
 
     Set assembly = root
@@ -150,6 +153,8 @@ Finish:
     summary = "Verified PDFs: " & exported & vbCrLf & _
         "Verified DXFs: " & dxfExported & vbCrLf & _
         "Missing drawings: " & missing & vbCrLf & _
+        "Drawings with broken dimensions: " & brokenDrawingCount & " (" & brokenDimensionCount & " dimensions)" & vbCrLf & _
+        "Dimension checks complete: " & dimensionCheckedCount & " | incomplete: " & dimensionIncompleteCount & vbCrLf & _
         "Failures: " & failed & vbCrLf & "Warnings: " & warnings & vbCrLf & _
         "Duplicate occurrences/drawings: " & duplicates & vbCrLf & _
         "Suppressed occurrences: " & suppressed & vbCrLf & _
@@ -173,6 +178,12 @@ Finish:
             If Len(CStr(line)) > 0 Then LogLine "MISSING REPORT", CStr(line)
         Next line
     End If
+    If brokenDrawingCount > 0 Or dimensionIncompleteCount > 0 Then
+        brokenReport = BuildBrokenDimensionReport()
+        For Each line In Split(brokenReport, vbCrLf)
+            If Len(CStr(line)) > 0 Then LogLine "DIMENSION REPORT", CStr(line)
+        Next line
+    End If
     LogLine "SUMMARY", Replace(summary, vbCrLf, " | ")
     If Not report Is Nothing Then report.Close
     Set report = Nothing
@@ -184,8 +195,8 @@ Finish:
             "This protects drawings from irreversible in-memory quality changes." & vbCrLf & _
             "See the complete list in " & fs.GetFileName(reportPath) & "." & vbCrLf & SUPPORT_NOTE, _
             vbExclamation, "PDF and DXF Export - Preflight"
-    ElseIf missing > 0 Then
-        ShowCompletionReport summary, missingReport
+    ElseIf missing > 0 Or brokenDrawingCount > 0 Or dimensionIncompleteCount > 0 Then
+        ShowCompletionReport summary, missingReport, brokenReport
     Else
         MsgBox summary & vbCrLf & vbCrLf & SUPPORT_NOTE, vbInformation, "Recursive PDF and DXF Export"
     End If
@@ -501,6 +512,8 @@ Private Sub ExportDrawing(ByVal drawingPath As String, ByVal category As String,
     LogLine "CLASSIFY", drawingPath & " | " & category & " | weld symbol=" & CStr(foundWeld) & " | " & reason
     EnsureHighQuality drawing, sheetNames, openedHere, drawingPath
     If CancelPending() Then GoTo Cleanup
+    CheckDrawingDimensions drawing, drawingPath, sheetNames, originalSheet
+    If CancelPending() Then GoTo Cleanup
     outputFolder = fs.BuildPath(destination, category)
     outputStem = fs.GetBaseName(drawingPath)
     ' ExportData = Nothing exports every sheet, per SOLIDWORKS SaveAs documentation.
@@ -554,6 +567,89 @@ Cleanup:
     End If
     Set doc = Nothing
 End Sub
+
+Private Sub CheckDrawingDimensions(ByVal drawing As SldWorks.DrawingDoc, ByVal drawingPath As String, _
+    ByVal sheetNames As Variant, ByVal originalSheet As String)
+    Dim i As Long, sheetName As String, issue As String, detail As String
+    Dim brokenCount As Long, drawingBroken As Long, checkedCount As Long
+    Dim incomplete As Boolean, sheetOK As Boolean
+    On Error GoTo CheckFailed
+    For i = LBound(sheetNames) To UBound(sheetNames)
+        If CancelPending() Then
+            incomplete = True
+            dimensionCheckIssues.Add Array(drawingPath, "Remaining sheets", "Cancelled before checking all sheets.")
+            Exit For
+        End If
+        sheetName = CStr(sheetNames(i))
+        brokenCount = 0: checkedCount = 0: issue = ""
+        sheetOK = ScanSheetDimensions(drawing, drawingPath, sheetName, brokenCount, checkedCount, issue)
+        If brokenCount > 0 Then
+            brokenSheets.Add Array(drawingPath, sheetName, brokenCount, sheetOK)
+            drawingBroken = drawingBroken + brokenCount
+        End If
+        If Not sheetOK Then
+            incomplete = True
+            dimensionCheckIssues.Add Array(drawingPath, sheetName, issue)
+            LogLine "DIMENSION CHECK WARNING", drawingPath & " | sheet=" & sheetName & " | " & issue
+        End If
+        LogLine "DIMENSION SHEET", drawingPath & " | sheet=" & sheetName & " | checked=" & checkedCount & _
+            " | broken=" & brokenCount & " | complete=" & CStr(sheetOK)
+    Next i
+    GoTo ScanFinished
+CheckFailed:
+    detail = "VBA " & Err.Number & ": " & Err.Description
+    On Error Resume Next
+    incomplete = True
+    dimensionCheckIssues.Add Array(drawingPath, sheetName, detail)
+    LogLine "DIMENSION CHECK WARNING", drawingPath & " | sheet=" & sheetName & " | " & detail
+ScanFinished:
+    On Error Resume Next
+    If drawingBroken > 0 Then
+        brokenDrawingCount = brokenDrawingCount + 1
+        brokenDimensionCount = brokenDimensionCount + drawingBroken
+    End If
+    If incomplete Then
+        dimensionIncompleteCount = dimensionIncompleteCount + 1
+        warnings = warnings + 1
+    Else
+        dimensionCheckedCount = dimensionCheckedCount + 1
+    End If
+    LogLine "DIMENSION CHECK", drawingPath & " | broken=" & drawingBroken & " | complete=" & CStr(Not incomplete)
+    ' Restore the sheet before all-sheet PDF export. The original DXF and cleanup checks remain in place.
+    If Not VerifySheet(drawing, drawingPath, originalSheet, "DIMENSION RESTORE") Then
+        warnings = warnings + 1
+        LogLine "DIMENSION RESTORE WARNING", drawingPath & " | original sheet=" & originalSheet
+    End If
+End Sub
+
+Private Function ScanSheetDimensions(ByVal drawing As SldWorks.DrawingDoc, ByVal drawingPath As String, _
+    ByVal sheetName As String, ByRef brokenCount As Long, ByRef checkedCount As Long, ByRef issue As String) As Boolean
+    Dim currentView As SldWorks.View, ann As SldWorks.Annotation
+    On Error GoTo ScanFailed
+    If Not VerifySheet(drawing, drawingPath, sheetName, "DIMENSION") Then Err.Raise 5, , "Cannot activate and verify sheet."
+    ' GetFirstView returns the sheet itself; GetNextView traverses its model views.
+    ' GetFirstAnnotation3/GetNext3 include dangling dimensions on the visible sheet.
+    Set currentView = drawing.GetFirstView
+    If currentView Is Nothing Then Err.Raise 5, , "Cannot enumerate sheet views."
+    Do While Not currentView Is Nothing
+        Set ann = currentView.GetFirstAnnotation3
+        Do While Not ann Is Nothing
+            If ann.GetType = swDisplayDimension Then
+                If ann.IsDangling() Then
+                    brokenCount = brokenCount + 1
+                    LogLine "BROKEN DIMENSION", drawingPath & " | sheet=" & sheetName & " | view=" & currentView.Name
+                End If
+                checkedCount = checkedCount + 1
+            End If
+            Set ann = ann.GetNext3
+        Loop
+        Set currentView = currentView.GetNextView
+    Loop
+    ScanSheetDimensions = True
+    Exit Function
+ScanFailed:
+    issue = "VBA " & Err.Number & ": " & Err.Description
+End Function
 
 Private Sub EnsureHighQuality(ByVal drawing As SldWorks.DrawingDoc, _
     ByVal sheetNames As Variant, ByVal openedHere As Boolean, ByVal drawingPath As String)
@@ -1020,19 +1116,41 @@ Private Function BuildMissingReport() As String
     BuildMissingReport = result
 End Function
 
-Private Sub ShowCompletionReport(ByVal summary As String, ByVal missingReport As String)
+Private Function BuildBrokenDimensionReport() As String
+    Dim item As Variant, result As String, suffix As String
+    result = "DRAWINGS WITH BROKEN DIMENSIONS (" & brokenDrawingCount & ")" & vbCrLf & vbCrLf
+    If brokenSheets.Count = 0 Then result = result & "(None detected)" & vbCrLf
+    For Each item In brokenSheets
+        suffix = ""
+        If Not CBool(item(3)) Then suffix = " (partial scan)"
+        result = result & fs.GetFileName(CStr(item(0))) & " - " & CStr(item(1)) & _
+            " - " & CStr(item(2)) & " broken dimension(s)" & suffix & vbCrLf
+    Next item
+    If dimensionCheckIssues.Count > 0 Then
+        result = result & vbCrLf & "INCOMPLETE DIMENSION CHECKS (" & dimensionIncompleteCount & " drawings)" & vbCrLf
+        For Each item In dimensionCheckIssues
+            result = result & fs.GetFileName(CStr(item(0))) & " - " & CStr(item(1)) & " - " & CStr(item(2)) & vbCrLf
+        Next item
+    End If
+    BuildBrokenDimensionReport = result
+End Function
+
+Private Sub ShowCompletionReport(ByVal summary As String, ByVal missingReport As String, ByVal brokenReport As String)
     Dim tpl(0 To 11) As Integer, result As LongPtr
     On Error GoTo Fallback
     ' DLGTEMPLATE: modal centered dialog, caption and system menu.
-    tpl(0) = &H801: tpl(1) = &H80C8: tpl(7) = 380: tpl(8) = 260
+    tpl(0) = &H801: tpl(1) = &H80C8: tpl(7) = 460: tpl(8) = 260
     missingClipboardText = missingReport
-    reportDisplayText = summary & vbCrLf & vbCrLf & SUPPORT_NOTE & vbCrLf & vbCrLf & missingReport
+    brokenClipboardText = brokenReport
+    reportDisplayText = summary & vbCrLf & vbCrLf & SUPPORT_NOTE
+    If Len(missingReport) > 0 Then reportDisplayText = reportDisplayText & vbCrLf & vbCrLf & missingReport
+    If Len(brokenReport) > 0 Then reportDisplayText = reportDisplayText & vbCrLf & vbCrLf & brokenReport
     result = DialogBoxIndirectParamW(0, tpl(0), GetActiveWindow(), AddressOf CompletionDialogProc, 0)
     If result = 1 Then Exit Sub
 Fallback:
     ' The log also contains the complete grouped list if the native dialog is unavailable.
     On Error Resume Next
-    MsgBox summary & vbCrLf & vbCrLf & "The full missing-drawing list is in the export log." & vbCrLf & SUPPORT_NOTE, vbInformation, "PDF and DXF Export"
+    MsgBox summary & vbCrLf & vbCrLf & "The full drawing and dimension reports are in the export log." & vbCrLf & SUPPORT_NOTE, vbInformation, "PDF and DXF Export"
     If Len(reportPath) > 0 Then Shell "notepad.exe " & Chr$(34) & reportPath & Chr$(34), vbNormalFocus
 End Sub
 
@@ -1045,8 +1163,14 @@ Public Function CompletionDialogProc(ByVal h As LongPtr, ByVal msg As Long, ByVa
             If GetClientRect(h, bounds(0)) = 0 Then GoTo Unavailable
             child = CreateWindowExW(&H200, StrPtr("EDIT"), StrPtr(reportDisplayText), &H50210844, 8, 8, bounds(2) - 16, bounds(3) - 52, h, 10, 0, 0)
             If child = 0 Then GoTo Unavailable
-            child = CreateWindowExW(0, StrPtr("BUTTON"), StrPtr("Copy missing list"), &H50010000, 8, bounds(3) - 38, 160, 30, h, 20, 0, 0)
-            If child = 0 Then GoTo Unavailable
+            If Len(missingClipboardText) > 0 Then
+                child = CreateWindowExW(0, StrPtr("BUTTON"), StrPtr("Copy missing list"), &H50010000, 8, bounds(3) - 38, 160, 30, h, 20, 0, 0)
+                If child = 0 Then GoTo Unavailable
+            End If
+            If Len(brokenClipboardText) > 0 Then
+                child = CreateWindowExW(0, StrPtr("BUTTON"), StrPtr("Copy broken dimensions"), &H50010000, 176, bounds(3) - 38, 190, 30, h, 21, 0, 0)
+                If child = 0 Then GoTo Unavailable
+            End If
             child = CreateWindowExW(0, StrPtr("BUTTON"), StrPtr("OK"), &H50010001, bounds(2) - 98, bounds(3) - 38, 90, 30, h, 1, 0, 0)
             If child = 0 Then GoTo Unavailable
             CompletionDialogProc = 1
@@ -1061,6 +1185,14 @@ Public Function CompletionDialogProc(ByVal h As LongPtr, ByVal msg As Long, ByVa
             ElseIf buttonId = 20 Then
                 child = GetDlgItem(h, 20)
                 If CopyUnicodeText(h, missingClipboardText) Then
+                    SetWindowTextW child, StrPtr("Copied")
+                Else
+                    SetWindowTextW child, StrPtr("Copy failed - retry")
+                End If
+                CompletionDialogProc = 1
+            ElseIf buttonId = 21 Then
+                child = GetDlgItem(h, 21)
+                If CopyUnicodeText(h, brokenClipboardText) Then
                     SetWindowTextW child, StrPtr("Copied")
                 Else
                     SetWindowTextW child, StrPtr("Copy failed - retry")
