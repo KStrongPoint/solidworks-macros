@@ -1,12 +1,29 @@
-Attribute VB_Name = "RecursivePDFExportV010"
+Attribute VB_Name = "RecursivePDFExportV011"
 Option Explicit
 
-' SOLIDWORKS VBA7 (64-bit) | 0.1.0-beta
+' SOLIDWORKS VBA7 (64-bit) | 0.1.1-beta
 ' Export only PDFs; never save native CAD documents or modify STEP files.
 Private Declare PtrSafe Function GetForegroundWindow Lib "user32.dll" () As LongPtr
 Private Declare PtrSafe Function GetAsyncKeyState Lib "user32.dll" (ByVal key As Long) As Integer
 Private Declare PtrSafe Function GetWindowThreadProcessId Lib "user32" (ByVal hwnd As LongPtr, ByRef pid As Long) As Long
 Private Declare PtrSafe Function GetCurrentProcessId Lib "kernel32" () As Long
+
+Private Declare PtrSafe Function TaskDialogIndirect Lib "comctl32.dll" (ByRef config As Byte, ByRef button As Long, ByRef radio As Long, ByRef checked As Long) As Long
+Private Declare PtrSafe Function GetActiveWindow Lib "user32" () As LongPtr
+Private Declare PtrSafe Sub CopyMemory Lib "kernel32" Alias "RtlMoveMemory" (ByRef dest As Any, ByRef source As Any, ByVal bytes As LongPtr)
+
+Private Type NativeGUID
+    Data1 As Long
+    Data2 As Integer
+    Data3 As Integer
+    Data4(0 To 7) As Byte
+End Type
+Private Declare PtrSafe Function CLSIDFromString Lib "ole32.dll" (ByVal value As LongPtr, ByRef guid As NativeGUID) As Long
+Private Declare PtrSafe Function CoCreateInstance Lib "ole32.dll" (ByRef clsid As NativeGUID, ByVal outer As LongPtr, ByVal context As Long, ByRef iid As NativeGUID, ByRef obj As LongPtr) As Long
+Private Declare PtrSafe Sub CoTaskMemFree Lib "ole32.dll" (ByVal ptr As LongPtr)
+Private Declare PtrSafe Function DispCallFunc Lib "oleaut32.dll" (ByVal instance As LongPtr, ByVal offset As LongPtr, ByVal convention As Long, ByVal returnType As Integer, ByVal argc As Long, ByVal argTypes As LongPtr, ByVal argPointers As LongPtr, ByRef result As Variant) As Long
+Private Declare PtrSafe Function lstrlenW Lib "kernel32.dll" (ByVal value As LongPtr) As Long
+Private pickerIssue As String
 
 Private Const SUPPORT_NOTE As String = "Please notify Kasey Groen of any issues with this macro."
 Private app As SldWorks.SldWorks
@@ -20,7 +37,6 @@ Private suppressed As Long, virtualSkipped As Long, warnings As Long, collisions
 Public Sub main()
     Dim root As SldWorks.ModelDoc2, assembly As SldWorks.AssemblyDoc
     Dim cfg As SldWorks.Configuration, rootComp As SldWorks.Component2
-    Dim answer As VbMsgBoxResult, picked As Object, shell As Object
     Dim item As Variant, folderName As Variant, e As Long, active As SldWorks.ModelDoc2
     Dim summary As String, detail As String, p As String
     On Error GoTo Fatal
@@ -41,22 +57,16 @@ Public Sub main()
         Exit Sub
     End If
     Set fs = CreateObject("Scripting.FileSystemObject")
-    answer = MsgBox("Check assembly drawings for native weld symbols?" & vbCrLf & _
-        "Use the same setting as the Recursive STEP Export macro to match its folder classification." & vbCrLf & _
-        "No (default): classify by model properties only.", vbYesNoCancel Or vbDefaultButton2 Or vbQuestion, "Recursive PDF Export")
-    If answer = vbCancel Then Exit Sub
-    checkDrawings = (answer = vbYes)
-    Set shell = CreateObject("Shell.Application")
-    Set picked = shell.BrowseForFolder(0, "Select the STEP/PDF export root folder", &H41)
-    If picked Is Nothing Then Exit Sub
-    destination = picked.Self.Path
-    If Not fs.FolderExists(destination) Then Err.Raise 5, , "Select an existing filesystem folder."
+    pickerIssue = ""
+    destination = SelectDestination()
+    If Len(destination) = 0 Then Exit Sub
     e = GetAsyncKeyState(vbKeyEscape)
     stamp = Format$(Date, "yyyymmdd")
     p = fs.BuildPath(destination, "PDF Export Log - " & Format$(Now, "yyyymmdd_hhnnss") & ".txt")
     reportPath = AvailablePath(p)
     Set report = fs.CreateTextFile(reportPath, False, True)
-    LogLine "START", "Version 0.1.0-beta | " & root.GetPathName & " | destination=" & destination
+    LogLine "START", "Version 0.1.1-beta | " & root.GetPathName & " | destination=" & destination
+    If Len(pickerIssue) > 0 Then LogLine "FOLDER PICKER FALLBACK", pickerIssue
     LogLine "OPTIONS", "Check drawings for weld symbols=" & CStr(checkDrawings)
     LogLine "SUPPORT", SUPPORT_NOTE
 
@@ -456,4 +466,176 @@ Private Function CancelPending() As Boolean
         End If
     End If
     CancelPending = cancelRequested
+End Function
+
+Private Function SelectDestination() As String
+    Dim handled As Boolean, candidate As String
+    Dim shell As Object, selected As Object
+    candidate = NativeFolderPicker(handled)
+    If handled Then
+        SelectDestination = candidate
+        Exit Function
+    End If
+    ' Fallback for a host that does not support the modern folder picker.
+    If Not PromptDrawingCheck(checkDrawings) Then Exit Function
+    Set shell = CreateObject("Shell.Application")
+    Do
+        Set selected = shell.BrowseForFolder(0, "Select a destination. Click OK to run the PDF export." & vbCrLf & SUPPORT_NOTE, &H51, 0)
+        If selected Is Nothing Then Exit Function
+        candidate = selected.Self.Path
+        If fs.FolderExists(candidate) Then
+            SelectDestination = candidate
+            Exit Function
+        End If
+        MsgBox "Select an existing filesystem folder." & vbCrLf & SUPPORT_NOTE, vbExclamation
+    Loop
+End Function
+
+Private Function NativeFolderPicker(ByRef handled As Boolean) As String
+    Dim clsid As NativeGUID, iid As NativeGUID, customIID As NativeGUID
+    Dim dialog As LongPtr, customDialog As LongPtr, shellItem As LongPtr, pathPtr As LongPtr
+    Dim options As Long, checked As Long, hr As Long, n As Long
+    Dim title As String, labelText As String, explanation As String, cancellation As String, path As String, support As String
+    On Error GoTo Failed
+    handled = False
+    checkDrawings = False
+    RequireHR CLSIDFromString(StrPtr("{DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7}"), clsid), "FileOpenDialog CLSID"
+    RequireHR CLSIDFromString(StrPtr("{D57C7288-D4AD-4768-BE02-9D969532D960}"), iid), "IFileOpenDialog IID"
+    RequireHR CLSIDFromString(StrPtr("{E6FDD21A-163F-4975-9C8C-A69F1BA37034}"), customIID), "IFileDialogCustomize IID"
+    RequireHR CoCreateInstance(clsid, 0, 1, iid, dialog), "Create folder dialog"
+    If dialog = 0 Then Err.Raise 5, , "Folder dialog was not created."
+    ' IFileDialog (IUnknown: 0-2, IModalWindow::Show: 3).
+    RequireHR VTableCall(dialog, 10, CLngPtr(VarPtr(options))), "GetOptions"
+    options = (options Or &H20 Or &H40 Or &H800) And Not &H200
+    ' FOS_PICKFOLDERS, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST; no multi-select.
+    RequireHR VTableCall(dialog, 9, CLng(options)), "SetOptions"
+    title = "Select PDF export destination"
+    RequireHR VTableCall(dialog, 17, CLngPtr(StrPtr(title))), "SetTitle"
+    RequireHR VTableCall(dialog, 0, CLngPtr(VarPtr(customIID)), CLngPtr(VarPtr(customDialog))), "QueryInterface IFileDialogCustomize"
+    If customDialog = 0 Then Err.Raise 5, , "Folder dialog customization unavailable."
+    labelText = "Check drawings for weld symbols"
+    explanation = "Use the same setting as Recursive STEP Export to match its folder classification."
+    Dim runLabel As String
+    runLabel = "Select Folder and Run Export"
+    RequireHR VTableCall(dialog, 18, CLngPtr(StrPtr(runLabel))), "SetOkButtonLabel"
+    cancellation = "Press Esc during export to stop at a safe point."
+    support = SUPPORT_NOTE
+    ' Group the short checkbox label and visible explanatory text as one layout unit.
+    Dim groupLabel As String
+    groupLabel = "Weldment classification"
+    RequireHR VTableCall(customDialog, 26, CLng(1000), CLngPtr(StrPtr(groupLabel))), "StartVisualGroup"
+    RequireHR VTableCall(customDialog, 8, CLng(1001), CLngPtr(StrPtr(labelText)), CLng(0)), "AddCheckButton"
+    RequireHR VTableCall(customDialog, 11, CLng(1002), CLngPtr(StrPtr(explanation))), "AddText"
+    RequireHR VTableCall(customDialog, 27), "EndVisualGroup"
+    RequireHR VTableCall(customDialog, 11, CLng(1003), CLngPtr(StrPtr(cancellation))), "AddText"
+    RequireHR VTableCall(customDialog, 11, CLng(1004), CLngPtr(StrPtr(support))), "Add support text"
+    hr = VTableCall(dialog, 3, CLngPtr(GetActiveWindow()))
+    If hr = &H800704C7 Then
+        handled = True
+        GoTo Cleanup
+    End If
+    RequireHR hr, "Show folder dialog"
+    RequireHR VTableCall(customDialog, 17, CLng(1001), CLngPtr(VarPtr(checked))), "GetCheckButtonState"
+    RequireHR VTableCall(dialog, 20, CLngPtr(VarPtr(shellItem))), "GetResult"
+    If shellItem = 0 Then Err.Raise 5, , "No folder selected."
+    ' IShellItem::GetDisplayName(SIGDN_FILESYSPATH).
+    RequireHR VTableCall(shellItem, 5, CLng(&H80058000), CLngPtr(VarPtr(pathPtr))), "Get folder path"
+    If pathPtr = 0 Then Err.Raise 5, , "No filesystem path returned."
+    n = lstrlenW(pathPtr)
+    If n < 1 Then Err.Raise 5, , "Empty folder path."
+    path = String$(n, vbNullChar)
+    CopyMemory ByVal StrPtr(path), ByVal pathPtr, CLngPtr(n) * 2
+    If Not fs.FolderExists(path) Then Err.Raise 5, , "Selected folder does not exist."
+    checkDrawings = (checked <> 0)
+    NativeFolderPicker = path
+    handled = True
+    GoTo Cleanup
+Failed:
+    pickerIssue = CStr(Err.Number) & " | " & Err.Description
+    Debug.Print "Modern folder dialog unavailable: " & pickerIssue & " | " & SUPPORT_NOTE
+    checkDrawings = False
+    handled = False
+Cleanup:
+    On Error Resume Next
+    If pathPtr <> 0 Then CoTaskMemFree pathPtr
+    If shellItem <> 0 Then Call VTableCall(shellItem, 2)
+    If customDialog <> 0 Then Call VTableCall(customDialog, 2)
+    If dialog <> 0 Then Call VTableCall(dialog, 2)
+End Function
+
+Private Sub RequireHR(ByVal hr As Long, ByVal operation As String)
+    If hr <> 0 Then Err.Raise 5, , operation & " | HRESULT=0x" & Hex$(hr)
+End Sub
+
+Private Function VTableCall(ByVal instance As LongPtr, ByVal slot As Long, ParamArray arguments() As Variant) As Long
+    Dim types() As Integer, pointers() As LongPtr, values() As Variant, result As Variant
+    Dim n As Long, i As Long, hr As Long, typePtr As LongPtr, argPtr As LongPtr
+    If instance = 0 Then Err.Raise 5, , "Missing Windows dialog interface."
+    If slot = 2 Or slot = 27 Then
+        n = 0   ' IUnknown::Release and IFileDialogCustomize::EndVisualGroup take no arguments.
+    Else
+        n = UBound(arguments) + 1
+    End If
+    If n > 0 Then
+        ReDim types(0 To n - 1)
+        ReDim pointers(0 To n - 1)
+        ReDim values(0 To n - 1)
+        For i = 0 To n - 1
+            values(i) = arguments(i)
+            types(i) = VarType(values(i))
+            pointers(i) = VarPtr(values(i))
+        Next i
+        typePtr = VarPtr(types(0))
+        argPtr = VarPtr(pointers(0))
+    End If
+    ' CC_STDCALL=4, VT_I4=3. Win64 interface slots are eight bytes.
+    hr = DispCallFunc(instance, CLngPtr(slot) * 8, 4, 3, n, typePtr, argPtr, result)
+    RequireHR hr, "DispCallFunc"
+    VTableCall = CLng(result)
+End Function
+
+Private Function PromptDrawingCheck(ByRef enabled As Boolean) As Boolean
+    Dim title As String, instruction As String, explanation As String, checkboxText As String
+    Dim answer As VbMsgBoxResult
+    enabled = False
+    title = "PDF Export Options"
+    instruction = "Optional weldment classification"
+    checkboxText = "Check drawings for weld symbols"
+    explanation = "Use the same setting as Recursive STEP Export to match its folder classification." & vbCrLf & _
+                  "Press Esc during export to stop at a safe point." & vbCrLf & SUPPORT_NOTE
+#If Win64 Then
+    ' TASKDIALOGCONFIG is byte-packed (160 bytes on x64); VBA UDTs insert padding.
+    ' Build the native structure explicitly to keep this a single-module macro.
+    Dim config(0 To 159) As Byte
+    Dim size As Long, flags As Long, buttons As Long, defaultButton As Long
+    Dim p As LongPtr, hr As Long, pressed As Long, radio As Long, checked As Long
+    On Error GoTo Fallback
+    size = 160
+    flags = &H8              ' TDF_ALLOW_DIALOG_CANCELLATION
+    buttons = &H9            ' TDCBF_OK_BUTTON | TDCBF_CANCEL_BUTTON
+    defaultButton = 1        ' IDOK
+    CopyMemory config(0), size, 4
+    p = GetActiveWindow(): CopyMemory config(4), p, 8
+    CopyMemory config(20), flags, 4
+    CopyMemory config(24), buttons, 4
+    p = StrPtr(title): CopyMemory config(28), p, 8
+    p = StrPtr(instruction): CopyMemory config(44), p, 8
+    p = StrPtr(explanation): CopyMemory config(52), p, 8
+    CopyMemory config(72), defaultButton, 4
+    p = StrPtr(checkboxText): CopyMemory config(92), p, 8
+    hr = TaskDialogIndirect(config(0), pressed, radio, checked)
+    If hr <> 0 Then GoTo Fallback
+    If pressed = 1 Then
+        enabled = (checked <> 0)
+        PromptDrawingCheck = True
+    End If
+    Exit Function
+Fallback:
+    ' A host without Common Controls v6 still offers the same explicit opt-in.
+    On Error GoTo 0
+#End If
+    answer = MsgBox(checkboxText & "?" & vbCrLf & vbCrLf & explanation, vbYesNoCancel Or vbQuestion Or vbDefaultButton2, title)
+    If answer = vbCancel Then Exit Function
+    enabled = (answer = vbYes)
+    PromptDrawingCheck = True
 End Function
