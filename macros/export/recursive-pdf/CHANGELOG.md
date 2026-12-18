@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.6-beta (2026-12-18)
+
+- Automatically check display dimensions for dangling geometry on every activated sheet and view before export. List affected drawings, sheets and counts with a dedicated clipboard button; log incomplete checks without blocking PDF/DXF exports.
+- Make the source directly pasteable into VBA by removing the import-only module attribute.
+- 0.2.5-beta runtime test: 56 PDFs, 57 DXFs, zero missing drawings, failures or warnings. The new dimension scan requires SOLIDWORKS compilation and runtime validation.
+
 ## 0.2.5-beta (2026-12-18)
 
 - Rename the reserved VBA identifier `local` to `directComp` in both containing-assembly BOM lookup functions, correcting the syntax error in 0.2.4-beta.
