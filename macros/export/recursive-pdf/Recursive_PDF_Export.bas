@@ -1,6 +1,6 @@
 Option Explicit
 
-' SOLIDWORKS VBA7 (64-bit) | 0.2.7-beta
+' SOLIDWORKS VBA7 (64-bit) | 0.2.8-beta
 ' Export PDF and DXF; never save native CAD documents or modify STEP files.
 Private Declare PtrSafe Function GetForegroundWindow Lib "user32.dll" () As LongPtr
 Private Declare PtrSafe Function GetAsyncKeyState Lib "user32.dll" (ByVal key As Long) As Integer
@@ -36,6 +36,10 @@ Private Declare PtrSafe Function GlobalLock Lib "kernel32" (ByVal mem As LongPtr
 Private Declare PtrSafe Function GlobalUnlock Lib "kernel32" (ByVal mem As LongPtr) As Long
 Private Declare PtrSafe Function GlobalFree Lib "kernel32" (ByVal mem As LongPtr) As LongPtr
 Private Declare PtrSafe Function GetTickCount64 Lib "kernel32" () As LongLong
+Private Declare PtrSafe Sub Sleep Lib "kernel32" (ByVal milliseconds As Long)
+Private Const PDF_RETRIES As Long = 3
+Private Const PDF_RETRY_DELAY_MS As Long = 1000
+Private retainPdfStage As Boolean
 Private Declare PtrSafe Function LoadLibraryExW Lib "kernel32" (ByVal fileNamePtr As LongPtr, ByVal reservedFile As LongPtr, ByVal flags As Long) As LongPtr
 Private Declare PtrSafe Function FreeLibrary Lib "kernel32" (ByVal libraryHandle As LongPtr) As Long
 Private Declare PtrSafe Function SendMessageW Lib "user32" (ByVal hwnd As LongPtr, ByVal msg As Long, ByVal wp As LongPtr, ByVal lp As LongPtr) As LongPtr
@@ -83,6 +87,7 @@ Public Sub main()
     Dim preflightCount As Long, preflightList As String, missingReport As String, brokenReport As String, line As Variant
     On Error GoTo Fatal
     Set report = Nothing: stage = "": reportPath = "": logIssue = ""
+    retainPdfStage = False
     exported = 0: dxfExported = 0: failed = 0: missing = 0: duplicates = 0
     suppressed = 0: virtualPartsSkipped = 0: virtualAssembliesSkipped = 0: unsavedSkipped = 0
     toolboxSkipped = 0: excludedSkipped = 0: envelopeSkipped = 0: promotedSkipped = 0: warnings = 0: collisions = 0
@@ -112,7 +117,7 @@ Public Sub main()
     p = fs.BuildPath(destination, "PDF and DXF Export Log - " & Format$(Now, "yyyymmdd_hhnnss") & ".txt")
     reportPath = AvailablePath(p)
     Set report = fs.CreateTextFile(reportPath, False, True)
-    LogLine "START", "Version 0.2.7-beta | " & root.GetPathName & " | destination=" & destination
+    LogLine "START", "Version 0.2.8-beta | " & root.GetPathName & " | destination=" & destination
     If Len(pickerIssue) > 0 Then LogLine "FOLDER PICKER FALLBACK", pickerIssue
     LogLine "OPTIONS", "Weld symbols=always | Broken dimensions=always | High Quality views | PDF=all sheets | DXF=one file per sheet"
     LogLine "SUPPORT", SUPPORT_NOTE
@@ -255,6 +260,10 @@ End Sub
 Private Sub CleanStage()
     Dim folder As Object
     On Error GoTo CleanupFailed
+    If retainPdfStage Then
+        LogLine "RECOVERY", stage & " | retained after PDF failure; inspect staged files if present"
+        Exit Sub
+    End If
     If Not fs.FolderExists(stage) Then Exit Sub
     Set folder = fs.GetFolder(stage)
     If folder.Files.Count = 0 And folder.SubFolders.Count = 0 Then
@@ -851,16 +860,23 @@ Private Sub ExportOutput(ByVal doc As SldWorks.ModelDoc2, ByVal drawingPath As S
         LogLine "SAVE WARNING", drawingPath & " | " & ext & " | sheet=" & sheetName & " | code=" & w
     End If
     If ext = "PDF" Then
-        If Not ValidPDF(temp) Then Err.Raise 5, , "PDF failed basic structure validation."
+        If Not PublishVerifiedPDF(temp, target, drawingPath, sheetName, stagedBytes, detail) Then
+            retainPdfStage = True
+            If CancelPending() Then
+                LogLine "CANCELLED STAGED", temp
+                Exit Sub
+            End If
+            Err.Raise 5, , detail
+        End If
     Else
         If Not ValidDXF(temp) Then Err.Raise 5, , "DXF failed basic structure validation."
+        If CancelPending() Then
+            LogLine "CANCELLED STAGED", temp
+            Exit Sub
+        End If
+        stagedBytes = FileSizeForLog(temp)
+        fs.MoveFile temp, target
     End If
-    If CancelPending() Then
-        LogLine "CANCELLED STAGED", temp
-        Exit Sub
-    End If
-    stagedBytes = FileSizeForLog(temp)
-    fs.MoveFile temp, target
     If ext = "PDF" Then
         exported = exported + 1
     Else
@@ -870,6 +886,7 @@ Private Sub ExportOutput(ByVal doc As SldWorks.ModelDoc2, ByVal drawingPath As S
     Exit Sub
 FailedOutput:
     detail = "VBA " & Err.Number & ": " & Err.Description
+    If ext = "PDF" And Len(temp) > 0 Then retainPdfStage = True
     failed = failed + 1
     LogLine ext & " FAILED", drawingPath & " | sheet=" & sheetName & " | " & detail & " | staging=" & temp
 End Sub
@@ -932,24 +949,104 @@ Done:
     If opened Then Close #f
 End Function
 
-Private Function ValidPDF(ByVal p As String) As Boolean
-    Dim f As Integer, size As Long, tailSize As Long, header As String, tail As String
-    Dim opened As Boolean
-    On Error GoTo Done
-    If Not fs.FileExists(p) Then Exit Function
+Private Function PublishVerifiedPDF(ByVal temp As String, ByVal target As String, _
+    ByVal drawingPath As String, ByVal sheetName As String, ByRef stagedBytes As String, ByRef detail As String) As Boolean
+    Dim attempt As Long, byteCount As Long, moveError As Long, retryable As Boolean
+    Dim context As String
+    context = drawingPath & " | sheet=" & sheetName & " | staging=" & temp
+    For attempt = 1 To PDF_RETRIES + 1
+        If CancelPending() Then Exit Function
+        detail = ""
+        byteCount = 0
+        retryable = True
+        If ValidPDF(temp, byteCount, detail) Then
+            If CancelPending() Then Exit Function
+            moveError = 0
+            If MovePDFOnce(temp, target, moveError, detail) Then
+                stagedBytes = CStr(byteCount)
+                PublishVerifiedPDF = True
+                If attempt > 1 Then LogLine "PDF RECOVERED", context & " | attempt=" & attempt & " | bytes=" & stagedBytes
+                Exit Function
+            End If
+            ' Never retry a name collision or an unexpected error.
+            retryable = IsTransientPDFMoveError(moveError)
+        End If
+        LogLine "PDF ATTEMPT FAILED", context & " | attempt=" & attempt & "/" & (PDF_RETRIES + 1) & " | " & detail
+        If Not retryable Or attempt > PDF_RETRIES Then Exit Function
+        If CancelPending() Then Exit Function
+        LogLine "PDF RETRY", context & " | delay_ms=" & PDF_RETRY_DELAY_MS
+        Sleep PDF_RETRY_DELAY_MS
+    Next attempt
+End Function
+
+Private Function IsTransientPDFMoveError(ByVal errorCode As Long) As Boolean
+    Select Case errorCode
+        Case 53, 57, 70, 71, 75, 76
+            IsTransientPDFMoveError = True
+    End Select
+End Function
+
+Private Function MovePDFOnce(ByVal temp As String, ByVal target As String, _
+    ByRef errorCode As Long, ByRef detail As String) As Boolean
+    On Error GoTo MoveFailed
+    ' FSO MoveFile refuses an existing destination. Recheck before every attempt.
+    If fs.FileExists(target) Or fs.FolderExists(target) Then
+        errorCode = 58
+        detail = "Publication blocked: target already exists | target=" & target
+        Exit Function
+    End If
+    fs.MoveFile temp, target
+    MovePDFOnce = True
+    Exit Function
+MoveFailed:
+    errorCode = Err.Number
+    detail = "Publication failed: VBA " & errorCode & ": " & Err.Description & " | target=" & target
+End Function
+
+Private Function ValidPDF(ByVal p As String, ByRef byteCount As Long, ByRef detail As String) As Boolean
+    Dim f As Integer, tailSize As Long, header As String, tail As String
+    Dim opened As Boolean, operation As String, errorCode As Long, errorText As String
+    On Error GoTo ReadFailed
+    operation = "check staged file"
+    If Not fs.FileExists(p) Then
+        detail = "Validation failed: staged PDF not visible"
+        Exit Function
+    End If
     f = FreeFile
+    operation = "open staged PDF for reading"
     Open p For Binary Access Read As #f
     opened = True
-    size = LOF(f)
-    If size < 12 Then GoTo Done
+    operation = "read PDF length"
+    byteCount = LOF(f)
+    If byteCount < 12 Then
+        detail = "Validation failed: PDF too short | bytes=" & byteCount
+        GoTo Done
+    End If
+    operation = "read PDF header"
     header = Space$(5)
     Get #f, 1, header
-    If header <> "%PDF-" Then GoTo Done
-    tailSize = size
+    If header <> "%PDF-" Then
+        detail = "Validation failed: missing %PDF- header | bytes=" & byteCount
+        GoTo Done
+    End If
+    tailSize = byteCount
     If tailSize > 2048 Then tailSize = 2048
+    operation = "read PDF trailer"
     tail = Space$(tailSize)
-    Get #f, size - tailSize + 1, tail
-    ValidPDF = (InStr(1, tail, "%%EOF", vbBinaryCompare) > 0)
+    Get #f, byteCount - tailSize + 1, tail
+    If InStr(1, tail, "%%EOF", vbBinaryCompare) = 0 Then
+        detail = "Validation failed: %%EOF missing in last " & tailSize & " bytes | bytes=" & byteCount
+        GoTo Done
+    End If
+    operation = "close staged PDF read handle"
+    Close #f
+    opened = False
+    ValidPDF = True
+    Exit Function
+ReadFailed:
+    errorCode = Err.Number
+    errorText = Err.Description
+    detail = "Validation I/O failed: " & operation & " | VBA " & errorCode & ": " & errorText & " | bytes=" & byteCount
 Done:
     On Error Resume Next
     If opened Then Close #f
