@@ -1,6 +1,6 @@
 # Recursive PDF and DXF Export
 
-Test release 0.2.7-beta (2026-12-21). SOLIDWORKS VBA7 (64-bit).
+Test release 0.2.8-beta (2026-12-21). SOLIDWORKS VBA7 (64-bit).
 
 ## Run
 
@@ -34,9 +34,12 @@ Example (single-sheet): `Parts/PHND-081407 - 20261218.PDF` and `Parts/PHND-08140
 
 Multi-sheet example: one `PHND-081407 - 20261218.PDF`, with `PHND-081407 - 20261218 - Sheet 01.DXF`, `PHND-081407 - 20261218 - Sheet 02.DXF`, etc. The log maps each DXF to the actual sheet name. Date is captured once at run start. Existing outputs are preserved with numbered conflict suffixes. The STEP exporter and existing STEP files are untouched.
 
-Each output is staged, checked for basic format markers and moved to the destination without overwriting. PDFs and DXFs are validated and published independently; a failure in one format does not prevent attempting the other. A cancellation or error can leave partial results and staged recovery files. The macro does not display interactive prompts during the export loop; it presents a preflight notice only when blocked, or a single completion summary otherwise. Silent SOLIDWORKS calls reduce native dialogs, but unexpected host dialogs remain a runtime-test item. Structural checks do not verify geometric accuracy, PDF page count, or DXF scale. Check warnings before releasing files.
+Each output is staged, checked for basic format markers and moved to the destination without overwriting. PDFs use the same minimum size, header and EOF checks as before. If a staged PDF fails validation or encounters a transient publication I/O error, the macro rechecks it after one second, up to three retries after the initial attempt. It does not repeat the SOLIDWORKS SaveAs operation or retry target collisions. Each failed attempt identifies the operation, specific validation failure or I/O error, and staging path. Recovered PDFs are logged as PDF RECOVERED and counted only after publication. The staging directory is retained after a PDF failure even if no file is visible at cleanup. PDFs and DXFs are validated and published independently; a failure in one format does not prevent attempting the other. A cancellation or error can leave partial results and staged recovery files. The macro does not display interactive prompts during the export loop; it presents a preflight notice only when blocked, or a single completion summary otherwise. Silent SOLIDWORKS calls reduce native dialogs, but unexpected host dialogs remain a runtime-test item. Structural checks do not verify geometric accuracy, PDF page count, or DXF scale. Check warnings before releasing files.
 
 ## Beta test checklist
+
+- With View PDF after saving off and PDF24 closed, run PHND-081450 again into a new empty network destination. Test 09 on v0.2.7-beta produced 243 PDFs, 245 DXFs, two PDF validation failures (PHND-035936 and PHND-022788), and no permission-denied errors. Compare counts and inspect PDF ATTEMPT FAILED, PDF RETRY, PDF RECOVERED and PDF FAILED entries. Preserve staged recovery files if any final failure remains.
+- Verify no wait is added on successful PDFs, no existing destination is overwritten, no invalid or unreadable PDF is published, and a final failed PDF does not prevent the DXF export. Retry cancellation takes effect at the next safe boundary (at most one explicit one-second sleep, excluding I/O time).
 
 - Compare the same assembly, active configuration and export settings against 0.2.6-beta in separate empty destinations. Compare names, sheet contents, classifications, counts and skip reasons. Repeat runs to assess timing under comparable cache conditions.
 - Verify bold red labels, time and both copy buttons on clean, missing-only, dangling-only and combined reports. Check a long list, Esc during a dense annotation scan, and a run crossing an hour.
