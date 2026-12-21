@@ -1,6 +1,6 @@
 Option Explicit
 
-' SOLIDWORKS VBA7 (64-bit) | 0.2.6-beta
+' SOLIDWORKS VBA7 (64-bit) | 0.2.7-beta
 ' Export PDF and DXF; never save native CAD documents or modify STEP files.
 Private Declare PtrSafe Function GetForegroundWindow Lib "user32.dll" () As LongPtr
 Private Declare PtrSafe Function GetAsyncKeyState Lib "user32.dll" (ByVal key As Long) As Integer
@@ -35,6 +35,27 @@ Private Declare PtrSafe Function GlobalAlloc Lib "kernel32" (ByVal flags As Long
 Private Declare PtrSafe Function GlobalLock Lib "kernel32" (ByVal mem As LongPtr) As LongPtr
 Private Declare PtrSafe Function GlobalUnlock Lib "kernel32" (ByVal mem As LongPtr) As Long
 Private Declare PtrSafe Function GlobalFree Lib "kernel32" (ByVal mem As LongPtr) As LongPtr
+Private Declare PtrSafe Function GetTickCount64 Lib "kernel32" () As LongLong
+Private Declare PtrSafe Function LoadLibraryExW Lib "kernel32" (ByVal fileNamePtr As LongPtr, ByVal reservedFile As LongPtr, ByVal flags As Long) As LongPtr
+Private Declare PtrSafe Function FreeLibrary Lib "kernel32" (ByVal libraryHandle As LongPtr) As Long
+Private Declare PtrSafe Function SendMessageW Lib "user32" (ByVal hwnd As LongPtr, ByVal msg As Long, ByVal wp As LongPtr, ByVal lp As LongPtr) As LongPtr
+Private Const LOAD_LIBRARY_SEARCH_SYSTEM32 As Long = &H800
+Private Const EM_SETSEL As Long = &HB1
+Private Const EM_SETREADONLY As Long = &HCF
+Private Const EM_SCROLLCARET As Long = &HB7
+Private Const EM_SETCHARFORMAT As Long = &H444
+Private Const EM_EXLIMITTEXT As Long = &H435
+Private Const SCF_SELECTION As Long = 1
+Private Const CFM_COLOR As Long = &H40000000
+Private Const CFM_BOLD As Long = 1
+Private Const CFE_BOLD As Long = 1
+Private Const WM_INITDIALOG As Long = &H110
+Private Const WM_COMMAND As Long = &H111
+Private Const WM_CLOSE As Long = &H10
+Private Const LOG_OUTER_BOM As Boolean = False
+Private Const MISSING_TITLE As String = "MISSING DRAWINGS"
+Private Const BROKEN_TITLE As String = "DRAWINGS WITH BROKEN DIMENSIONS"
+Private richModule As LongPtr, logIssue As String
 Private pickerIssue As String
 Private missingParts As Collection, missingAssemblies As Collection
 Private reportDisplayText As String, missingClipboardText As String, brokenClipboardText As String
@@ -55,11 +76,13 @@ Private suppressed As Long, warnings As Long, collisions As Long
 Public Sub main()
     Dim root As SldWorks.ModelDoc2, assembly As SldWorks.AssemblyDoc
     Dim cfg As SldWorks.Configuration, rootComp As SldWorks.Component2
-    Dim item As Variant, folderName As Variant, e As Long, active As SldWorks.ModelDoc2
+    Dim item As Variant, folderName As Variant, e As Long
     Dim summary As String, detail As String, p As String
+    Dim startedAt As LongLong, elapsed As String, remaining As Long, preflightNote As String
+    Dim summaryWarnings As Long, stageCreated As Boolean
     Dim preflightCount As Long, preflightList As String, missingReport As String, brokenReport As String, line As Variant
     On Error GoTo Fatal
-    Set report = Nothing: stage = "": reportPath = ""
+    Set report = Nothing: stage = "": reportPath = "": logIssue = ""
     exported = 0: dxfExported = 0: failed = 0: missing = 0: duplicates = 0
     suppressed = 0: virtualPartsSkipped = 0: virtualAssembliesSkipped = 0: unsavedSkipped = 0
     toolboxSkipped = 0: excludedSkipped = 0: envelopeSkipped = 0: promotedSkipped = 0: warnings = 0: collisions = 0
@@ -83,20 +106,22 @@ Public Sub main()
     pickerIssue = ""
     destination = SelectDestination()
     If Len(destination) = 0 Then Exit Sub
+    startedAt = GetTickCount64()
     e = GetAsyncKeyState(vbKeyEscape)
     stamp = Format$(Date, "yyyymmdd")
     p = fs.BuildPath(destination, "PDF and DXF Export Log - " & Format$(Now, "yyyymmdd_hhnnss") & ".txt")
     reportPath = AvailablePath(p)
     Set report = fs.CreateTextFile(reportPath, False, True)
-    LogLine "START", "Version 0.2.6-beta | " & root.GetPathName & " | destination=" & destination
+    LogLine "START", "Version 0.2.7-beta | " & root.GetPathName & " | destination=" & destination
     If Len(pickerIssue) > 0 Then LogLine "FOLDER PICKER FALLBACK", pickerIssue
     LogLine "OPTIONS", "Weld symbols=always | Broken dimensions=always | High Quality views | PDF=all sheets | DXF=one file per sheet"
     LogLine "SUPPORT", SUPPORT_NOTE
 
     Set assembly = root
     e = assembly.ResolveAllLightWeightComponents(False)
-    LogLine "RESOLVE", "result=" & e & " | remaining=" & assembly.GetLightWeightComponentCount
-    If assembly.GetLightWeightComponentCount > 0 Then Err.Raise 5, , "Lightweight components remain unresolved."
+    remaining = assembly.GetLightWeightComponentCount
+    LogLine "RESOLVE", "result=" & e & " | remaining=" & remaining
+    If remaining > 0 Then Err.Raise 5, , "Lightweight components remain unresolved."
     Set cfg = root.ConfigurationManager.ActiveConfiguration
     Set rootComp = cfg.GetRootComponent3(True)
     If rootComp Is Nothing Then Err.Raise 5, , "Unable to read the active assembly tree."
@@ -121,6 +146,7 @@ Public Sub main()
     If queue.Count > 0 Then
         stage = fs.BuildPath(destination, "DRAWING_TEMP_" & fs.GetTempName)
         fs.CreateFolder stage
+        stageCreated = True
         For Each item In queue
             If CancelPending() Then Exit For
             ExportDrawing CStr(item(0)), CStr(item(1)), CStr(item(2))
@@ -138,22 +164,16 @@ Fatal:
     On Error GoTo 0
 Finish:
     On Error Resume Next
-    If Not root Is Nothing Then
-        Set active = app.ActivateDoc3(fs.GetFileName(root.GetPathName), False, swDontRebuildActiveDoc, e)
-    End If
-    If Len(stage) > 0 Then
-        If fs.FolderExists(stage) Then
-            If fs.GetFolder(stage).Files.Count = 0 And fs.GetFolder(stage).SubFolders.Count = 0 Then
-                fs.DeleteFolder stage
-            Else
-                LogLine "RECOVERY", stage
-            End If
-        End If
-    End If
-    summary = "Verified PDFs: " & exported & vbCrLf & _
+    If Not root Is Nothing Then RestoreOriginalAssembly root
+    If stageCreated Then CleanStage
+    elapsed = "Unavailable"
+    If startedAt <> 0 Then elapsed = FormatDuration(startedAt)
+    summaryWarnings = warnings
+    summary = "Total export time: " & elapsed & vbCrLf & _
+        "Verified PDFs: " & exported & vbCrLf & _
         "Verified DXFs: " & dxfExported & vbCrLf & _
-        "Missing drawings: " & missing & vbCrLf & _
-        "Drawings with broken dimensions: " & brokenDrawingCount & " (" & brokenDimensionCount & " dimensions)" & vbCrLf & _
+        MISSING_TITLE & ": " & missing & vbCrLf & _
+        BROKEN_TITLE & ": " & brokenDrawingCount & " (" & brokenDimensionCount & " dimensions)" & vbCrLf & _
         "Dimension checks complete: " & dimensionCheckedCount & " | incomplete: " & dimensionIncompleteCount & vbCrLf & _
         "Failures: " & failed & vbCrLf & "Warnings: " & warnings & vbCrLf & _
         "Duplicate occurrences/drawings: " & duplicates & vbCrLf & _
@@ -185,21 +205,68 @@ Finish:
         Next line
     End If
     LogLine "SUMMARY", Replace(summary, vbCrLf, " | ")
-    If Not report Is Nothing Then report.Close
-    Set report = Nothing
+    CloseExportLog
+    If Len(logIssue) > 0 Then
+        summary = Replace(summary, "Warnings: " & CStr(summaryWarnings) & vbCrLf, "Warnings: " & warnings & vbCrLf)
+        summary = "LOG INCOMPLETE - " & logIssue & vbCrLf & summary
+    End If
     If Len(reportPath) > 0 Then summary = summary & vbCrLf & vbCrLf & "Log: " & reportPath
     If preflightCount > 0 And Not cancelRequested Then
+        preflightNote = "See the complete list in " & fs.GetFileName(reportPath) & "."
+        If Len(logIssue) > 0 Then preflightNote = "Log incomplete. Close all affected drawings before rerunning."
         MsgBox "No PDF or DXF exports have started." & vbCrLf & vbCrLf & _
             "Close the following " & preflightCount & " drawing(s) with draft-quality or unverifiable views and rerun the macro:" & _
             vbCrLf & preflightList & vbCrLf & vbCrLf & _
             "This protects drawings from irreversible in-memory quality changes." & vbCrLf & _
-            "See the complete list in " & fs.GetFileName(reportPath) & "." & vbCrLf & SUPPORT_NOTE, _
+            preflightNote & vbCrLf & SUPPORT_NOTE, _
             vbExclamation, "PDF and DXF Export - Preflight"
-    ElseIf missing > 0 Or brokenDrawingCount > 0 Or dimensionIncompleteCount > 0 Then
-        ShowCompletionReport summary, missingReport, brokenReport
     Else
-        MsgBox summary & vbCrLf & vbCrLf & SUPPORT_NOTE, vbInformation, "Recursive PDF and DXF Export"
+        ShowCompletionReport summary, missingReport, brokenReport
     End If
+End Sub
+
+Private Function FormatDuration(ByVal startedAt As LongLong) As String
+    Dim seconds As Long
+    seconds = CLng(Fix((GetTickCount64() - startedAt) / 1000#))
+    If seconds >= 3600 Then FormatDuration = CStr(seconds \ 3600) & " hr "
+    FormatDuration = FormatDuration & CStr((seconds \ 60) Mod 60) & " min " & CStr(seconds Mod 60) & " sec"
+End Function
+
+Private Sub RestoreOriginalAssembly(ByVal root As SldWorks.ModelDoc2)
+    Dim restored As SldWorks.ModelDoc2, statusCode As Long, rootPath As String
+    On Error GoTo RestoreFailed
+    rootPath = root.GetPathName
+    Set restored = app.ActivateDoc3(fs.GetFileName(rootPath), False, swDontRebuildActiveDoc, statusCode)
+    If restored Is Nothing Then Err.Raise 5, , "Assembly activation failed."
+    If StrComp(restored.GetPathName, rootPath, vbTextCompare) <> 0 Then Err.Raise 5, , "Wrong assembly activated."
+    RecordActivationStatus rootPath, statusCode
+    Exit Sub
+RestoreFailed:
+    warnings = warnings + 1
+    LogLine "RESTORE WARNING", rootPath & " | activation=" & statusCode & " | " & Err.Description
+End Sub
+
+Private Sub RecordActivationStatus(ByVal path As String, ByVal statusCode As Long)
+    If statusCode = 0 Then Exit Sub
+    warnings = warnings + 1
+    LogLine "ACTIVATION WARNING", path & " | status=" & statusCode & " | automatic rebuild disabled"
+End Sub
+
+Private Sub CleanStage()
+    Dim folder As Object
+    On Error GoTo CleanupFailed
+    If Not fs.FolderExists(stage) Then Exit Sub
+    Set folder = fs.GetFolder(stage)
+    If folder.Files.Count = 0 And folder.SubFolders.Count = 0 Then
+        Set folder = Nothing
+        RmDir stage
+    Else
+        LogLine "RECOVERY", stage
+    End If
+    Exit Sub
+CleanupFailed:
+    warnings = warnings + 1
+    LogLine "CLEANUP WARNING", stage & " | " & Err.Description
 End Sub
 
 Private Function PreflightOpenDrawings(ByRef shortList As String) As Long
@@ -272,7 +339,7 @@ End Sub
 Private Sub CollectComponent(ByVal c As SldWorks.Component2, ByVal parentConfig As String, _
     ByVal parentDoc As SldWorks.ModelDoc2, ByRef directIndex As Object)
     Dim p As String, detail As String, doc As SldWorks.ModelDoc2
-    Dim kind As Long, referencedCfg As SldWorks.Configuration
+    Dim kind As Long, referencedCfg As SldWorks.Configuration, refName As String
     On Error GoTo BadComponent
     detail = c.Name2
     If c.IsSuppressed Then
@@ -308,21 +375,22 @@ Private Sub CollectComponent(ByVal c As SldWorks.Component2, ByVal parentConfig 
         End If
         Exit Sub
     End If
+    refName = c.ReferencedConfiguration
     If kind = swDocPART Then
-        If ExcludedInParentBOM(c, parentConfig, parentDoc, directIndex) Then
+        If ExcludedInParentBOM(c, parentConfig, parentDoc, directIndex, detail, p, refName) Then
             excludedSkipped = excludedSkipped + 1
             LogLine "SKIP BOM EXCLUDED PART", detail & " | parent config=" & parentConfig & " | " & p
             Exit Sub
         End If
     Else
         ' Check each assembly occurrence's children, even if its model was already seen.
-        CollectChildren c, c.ReferencedConfiguration, doc
+        CollectChildren c, refName, doc
         If CancelPending() Then Exit Sub
-        Set referencedCfg = doc.GetConfigurationByName(c.ReferencedConfiguration)
+        Set referencedCfg = doc.GetConfigurationByName(refName)
         If referencedCfg Is Nothing Then Err.Raise 5, , "Cannot inspect referenced assembly BOM display configuration."
         If referencedCfg.ChildComponentDisplayInBOM = swChildComponent_Promote Then
             promotedSkipped = promotedSkipped + 1
-            LogLine "SKIP PROMOTED ASSEMBLY", detail & " | configuration=" & c.ReferencedConfiguration & " | " & p
+            LogLine "SKIP PROMOTED ASSEMBLY", detail & " | configuration=" & refName & " | " & p
             Exit Sub
         End If
     End If
@@ -387,7 +455,8 @@ Unavailable:
 End Function
 
 Private Function ExcludedInParentBOM(ByVal c As SldWorks.Component2, ByVal parentConfig As String, _
-    ByVal parentDoc As SldWorks.ModelDoc2, ByRef directIndex As Object) As Boolean
+    ByVal parentDoc As SldWorks.ModelDoc2, ByRef directIndex As Object, _
+    ByVal occurrenceName As String, ByVal modelPath As String, ByVal refName As String) As Boolean
     Dim directComp As SldWorks.Component2, key As String, raw As Long, outerRaw As String
     Dim ownerPath As String, info As String, activeCfg As String, detail As String
     On Error GoTo Unverified
@@ -395,17 +464,18 @@ Private Function ExcludedInParentBOM(ByVal c As SldWorks.Component2, ByVal paren
     ownerPath = parentDoc.GetPathName
     If Len(ownerPath) = 0 Then ownerPath = parentDoc.GetTitle
     activeCfg = parentDoc.ConfigurationManager.ActiveConfiguration.Name
-    info = c.Name2 & " | model=" & c.GetPathName & " | parent=" & ownerPath & _
-        " | parent config=" & parentConfig & " | loaded parent config=" & activeCfg & " | part config=" & c.ReferencedConfiguration
+    info = occurrenceName & " | model=" & modelPath & " | parent=" & ownerPath & _
+        " | parent config=" & parentConfig & " | loaded parent config=" & activeCfg & " | part config=" & refName
     If directIndex Is Nothing Then Set directIndex = DirectComponents(parentDoc, parentConfig)
     If directIndex Is Nothing Then Err.Raise 5, , "Containing component lookup was not completed."
-    key = ComponentLeafName(c.Name2)
+    key = ComponentLeafName(occurrenceName)
     If Not directIndex.Exists(key) Then Err.Raise 5, , "Direct component not found: " & key
     Set directComp = directIndex(key)
-    If StrComp(directComp.GetPathName, c.GetPathName, vbTextCompare) <> 0 Then Err.Raise 5, , "Direct component model path does not match."
-    If StrComp(directComp.ReferencedConfiguration, c.ReferencedConfiguration, vbTextCompare) <> 0 Then Err.Raise 5, , "Direct component referenced configuration does not match."
+    If StrComp(directComp.GetPathName, modelPath, vbTextCompare) <> 0 Then Err.Raise 5, , "Direct component model path does not match."
+    If StrComp(directComp.ReferencedConfiguration, refName, vbTextCompare) <> 0 Then Err.Raise 5, , "Direct component referenced configuration does not match."
     raw = ReadBOMFlag(directComp, parentConfig)
-    outerRaw = OuterBOMDiagnostic(c, parentConfig)
+    outerRaw = "disabled"
+    If LOG_OUTER_BOM Then outerRaw = OuterBOMDiagnostic(c, parentConfig)
     ExcludedInParentBOM = (raw <> 0)
     LogLine "BOM CHECK", info & " | local=" & directComp.Name2 & " | local raw=" & raw & _
         " | outer raw=" & outerRaw & " | excluded=" & CStr(ExcludedInParentBOM)
@@ -472,7 +542,7 @@ Private Sub ExportDrawing(ByVal drawingPath As String, ByVal category As String,
     Dim sheetNames As Variant, originalSheet As String, currentSheet As SldWorks.Sheet
     Dim i As Long, outputStem As String, outputFolder As String, sheetSuffix As String
     Dim previousMulti As Long, previousNoMap As Boolean, preferencesCaptured As Boolean
-    Dim foundWeld As Boolean, detail As String
+    Dim foundWeld As Boolean, detail As String, viewGroups As Variant
     Dim openedHere As Boolean, title As String, e As Long, w As Long
     On Error GoTo BadDrawing
     Set doc = app.GetOpenDocumentByName(drawingPath)
@@ -495,7 +565,8 @@ Private Sub ExportDrawing(ByVal drawingPath As String, ByVal category As String,
     Set drawing = doc
     e = 0
     Set active = app.ActivateDoc3(fs.GetFileName(drawingPath), False, swDontRebuildActiveDoc, e)
-    If active Is Nothing Then Err.Raise 5, , "Unable to activate drawing."
+    If active Is Nothing Then Err.Raise 5, , "Unable to activate drawing. Status=" & e
+    RecordActivationStatus drawingPath, e
     If StrComp(active.GetPathName, drawingPath, vbTextCompare) <> 0 Then Err.Raise 5, , "Wrong drawing activated."
     If CancelPending() Then GoTo Cleanup
     sheetNames = drawing.GetSheetNames
@@ -504,13 +575,17 @@ Private Sub ExportDrawing(ByVal drawingPath As String, ByVal category As String,
     If currentSheet Is Nothing Then Err.Raise 5, , "No active drawing sheet."
     originalSheet = currentSheet.GetName
 
-    foundWeld = DrawingHasWeldSymbol(drawing)
+    ' Share one snapshot only until quality conversion finishes. Sheet activation can invalidate views.
+    viewGroups = drawing.GetViews
+    If Not IsArray(viewGroups) Then Err.Raise 5, , "Cannot enumerate drawing sheets."
+    foundWeld = DrawingHasWeldSymbol(viewGroups)
     If foundWeld And category = "Assemblies" Then
         category = "Weldments"
         reason = "Native weld symbol found"
     End If
     LogLine "CLASSIFY", drawingPath & " | " & category & " | weld symbol=" & CStr(foundWeld) & " | " & reason
-    EnsureHighQuality drawing, sheetNames, openedHere, drawingPath
+    EnsureHighQuality viewGroups, sheetNames, openedHere, drawingPath
+    viewGroups = Empty
     If CancelPending() Then GoTo Cleanup
     CheckDrawingDimensions drawing, drawingPath, sheetNames, originalSheet
     If CancelPending() Then GoTo Cleanup
@@ -524,9 +599,9 @@ Private Sub ExportDrawing(ByVal drawingPath As String, ByVal category As String,
     previousMulti = app.GetUserPreferenceIntegerValue(swDxfMultiSheetOption)
     previousNoMap = app.GetUserPreferenceToggle(swDXFDontShowMap)
     preferencesCaptured = True
-    app.SetUserPreferenceIntegerValue swDxfMultiSheetOption, swDxfActiveSheetOnly
+    If previousMulti <> swDxfActiveSheetOnly Then app.SetUserPreferenceIntegerValue swDxfMultiSheetOption, swDxfActiveSheetOnly
     If app.GetUserPreferenceIntegerValue(swDxfMultiSheetOption) <> swDxfActiveSheetOnly Then Err.Raise 5, , "DXF sheet setting did not apply."
-    app.SetUserPreferenceToggle swDXFDontShowMap, True
+    If Not previousNoMap Then app.SetUserPreferenceToggle swDXFDontShowMap, True
     If CLng(app.GetUserPreferenceToggle(swDXFDontShowMap)) = 0 Then Err.Raise 5, , "DXF mapping dialog setting did not apply."
     For i = LBound(sheetNames) To UBound(sheetNames)
         If CancelPending() Then Exit For
@@ -554,6 +629,7 @@ Cleanup:
         End If
         On Error GoTo 0
     End If
+    viewGroups = Empty
     Set currentSheet = Nothing: Set drawing = Nothing: Set active = Nothing
     If openedHere And Len(title) > 0 Then
         On Error Resume Next
@@ -624,7 +700,7 @@ End Sub
 
 Private Function ScanSheetDimensions(ByVal drawing As SldWorks.DrawingDoc, ByVal drawingPath As String, _
     ByVal sheetName As String, ByRef brokenCount As Long, ByRef checkedCount As Long, ByRef issue As String) As Boolean
-    Dim currentView As SldWorks.View, ann As SldWorks.Annotation
+    Dim currentView As SldWorks.View, ann As SldWorks.Annotation, visited As Long
     On Error GoTo ScanFailed
     If Not VerifySheet(drawing, drawingPath, sheetName, "DIMENSION") Then Err.Raise 5, , "Cannot activate and verify sheet."
     ' GetFirstView returns the sheet itself; GetNextView traverses its model views.
@@ -634,6 +710,13 @@ Private Function ScanSheetDimensions(ByVal drawing As SldWorks.DrawingDoc, ByVal
     Do While Not currentView Is Nothing
         Set ann = currentView.GetFirstAnnotation3
         Do While Not ann Is Nothing
+            visited = visited + 1
+            If (visited Mod 128) = 0 Then
+                If CancelPending() Then
+                    issue = "Cancelled while scanning annotations."
+                    Exit Function
+                End If
+            End If
             If ann.GetType = swDisplayDimension Then
                 If ann.IsDangling() Then
                     brokenCount = brokenCount + 1
@@ -651,14 +734,12 @@ ScanFailed:
     issue = "VBA " & Err.Number & ": " & Err.Description
 End Function
 
-Private Sub EnsureHighQuality(ByVal drawing As SldWorks.DrawingDoc, _
+Private Sub EnsureHighQuality(ByRef sheets As Variant, _
     ByVal sheetNames As Variant, ByVal openedHere As Boolean, ByVal drawingPath As String)
     Dim i As Long, j As Long, view As SldWorks.View, sheetView As SldWorks.View
     Dim mode As Long, edges As Boolean, converted As Long, count As Long, result As Long
-    Dim sheets As Variant, views As Variant, expected As Long
+    Dim views As Variant, expected As Long
     expected = UBound(sheetNames) - LBound(sheetNames) + 1
-    sheets = drawing.GetViews
-    If Not IsArray(sheets) Then Err.Raise 5, , "No sheets returned by GetViews."
     If expected < 1 Or UBound(sheets) - LBound(sheets) + 1 <> expected Then Err.Raise 5, , "Incomplete sheet list during quality check."
     For i = LBound(sheets) To UBound(sheets)
         If CancelPending() Then Exit Sub
@@ -747,6 +828,7 @@ End Sub
 Private Sub ExportOutput(ByVal doc As SldWorks.ModelDoc2, ByVal drawingPath As String, _
     ByVal outputFolder As String, ByVal outputStem As String, ByVal ext As String, ByVal sheetName As String, Optional ByVal sheetSuffix As String = "")
     Dim target As String, temp As String, datedStem As String, n As Long, e As Long, w As Long, ok As Boolean
+    Dim stagedBytes As String
     Dim detail As String
     On Error GoTo FailedOutput
     If CancelPending() Then Exit Sub
@@ -777,13 +859,14 @@ Private Sub ExportOutput(ByVal doc As SldWorks.ModelDoc2, ByVal drawingPath As S
         LogLine "CANCELLED STAGED", temp
         Exit Sub
     End If
+    stagedBytes = FileSizeForLog(temp)
     fs.MoveFile temp, target
     If ext = "PDF" Then
         exported = exported + 1
     Else
         dxfExported = dxfExported + 1
     End If
-    LogLine "PUBLISHED", target & " | source=" & drawingPath & " | sheet=" & sheetName & " | bytes=" & fs.GetFile(target).Size
+    LogLine "PUBLISHED", target & " | source=" & drawingPath & " | sheet=" & sheetName & " | bytes=" & stagedBytes
     Exit Sub
 FailedOutput:
     detail = "VBA " & Err.Number & ": " & Err.Description
@@ -791,20 +874,39 @@ FailedOutput:
     LogLine ext & " FAILED", drawingPath & " | sheet=" & sheetName & " | " & detail & " | staging=" & temp
 End Sub
 
+Private Function FileSizeForLog(ByVal path As String) As String
+    On Error GoTo SizeUnavailable
+    FileSizeForLog = CStr(fs.GetFile(path).Size)
+    Exit Function
+SizeUnavailable:
+    FileSizeForLog = "unavailable"
+End Function
+
 Private Sub RestoreDxfPreferences(ByVal multi As Long, ByVal noMap As Boolean)
-    Dim ok As Boolean
+    ' Attempt both restores independently, even after a failed read or write.
     On Error Resume Next
+    Dim currentMulti As Long, currentMap As Boolean
     Err.Clear
-    ok = app.SetUserPreferenceIntegerValue(swDxfMultiSheetOption, multi)
-    If CLng(ok) = 0 Or Err.Number <> 0 Then
-        warnings = warnings + 1
-        LogLine "RESTORE WARNING", "Unable to restore DXF multi-sheet preference."
+    currentMulti = app.GetUserPreferenceIntegerValue(swDxfMultiSheetOption)
+    If currentMulti <> multi Or Err.Number <> 0 Then
+        Err.Clear
+        app.SetUserPreferenceIntegerValue swDxfMultiSheetOption, multi
+        currentMulti = app.GetUserPreferenceIntegerValue(swDxfMultiSheetOption)
+        If currentMulti <> multi Or Err.Number <> 0 Then
+            warnings = warnings + 1
+            LogLine "RESTORE WARNING", "Unable to restore DXF multi-sheet preference."
+        End If
     End If
     Err.Clear
-    app.SetUserPreferenceToggle swDXFDontShowMap, noMap
-    If app.GetUserPreferenceToggle(swDXFDontShowMap) <> noMap Or Err.Number <> 0 Then
-        warnings = warnings + 1
-        LogLine "RESTORE WARNING", "Unable to restore DXF mapping-dialog preference."
+    currentMap = app.GetUserPreferenceToggle(swDXFDontShowMap)
+    If currentMap <> noMap Or Err.Number <> 0 Then
+        Err.Clear
+        app.SetUserPreferenceToggle swDXFDontShowMap, noMap
+        currentMap = app.GetUserPreferenceToggle(swDXFDontShowMap)
+        If currentMap <> noMap Or Err.Number <> 0 Then
+            warnings = warnings + 1
+            LogLine "RESTORE WARNING", "Unable to restore DXF mapping-dialog preference."
+        End If
     End If
 End Sub
 
@@ -866,7 +968,26 @@ Private Function AvailablePath(ByVal original As String) As String
 End Function
 
 Private Sub LogLine(ByVal status As String, ByVal message As String)
-    If Not report Is Nothing Then report.WriteLine Format$(Now, "hh:nn:ss") & " | " & status & " | " & message
+    If report Is Nothing Then Exit Sub
+    If Len(logIssue) > 0 Then Exit Sub
+    On Error GoTo WriteFailed
+    report.WriteLine Format$(Now, "hh:nn:ss") & " | " & status & " | " & message
+    Exit Sub
+WriteFailed:
+    logIssue = "Log write failed: " & Err.Description
+    warnings = warnings + 1
+End Sub
+
+Private Sub CloseExportLog()
+    If report Is Nothing Then Exit Sub
+    On Error Resume Next
+    Err.Clear
+    report.Close
+    If Err.Number <> 0 And Len(logIssue) = 0 Then
+        logIssue = "Log close failed: " & Err.Description
+        warnings = warnings + 1
+    End If
+    Set report = Nothing
 End Sub
 
 Private Function AssemblyWeldmentReason(ByVal doc As SldWorks.ModelDoc2, ByVal cfg As String) As String
@@ -881,11 +1002,9 @@ Private Function AssemblyWeldmentReason(ByVal doc As SldWorks.ModelDoc2, ByVal c
     AssemblyWeldmentReason = WeldmentPropertyReason(mgr, "Configuration=" & cfg)
 End Function
 
-Private Function DrawingHasWeldSymbol(ByVal drawing As SldWorks.DrawingDoc) As Boolean
-    Dim sheets As Variant, views As Variant, i As Long, j As Long
+Private Function DrawingHasWeldSymbol(ByRef sheets As Variant) As Boolean
+    Dim views As Variant, i As Long, j As Long
     Dim view As SldWorks.View, count As Long
-    sheets = drawing.GetViews
-    If Not IsArray(sheets) Then Err.Raise 5, , "Could not enumerate drawing sheets."
     For i = LBound(sheets) To UBound(sheets)
         views = sheets(i)
         If Not IsArray(views) Then Err.Raise 5, , "Could not enumerate sheet views."
@@ -1101,67 +1220,125 @@ End Function
 
 
 Private Function BuildMissingReport() As String
-    Dim item As Variant, result As String
-    result = "MISSING DRAWINGS (" & missing & ")" & vbCrLf & vbCrLf
-    result = result & "ASSEMBLIES (" & missingAssemblies.Count & ")" & vbCrLf
-    If missingAssemblies.Count = 0 Then result = result & "(None)" & vbCrLf
+    Dim item As Variant, rows() As String, n As Long
+    ReDim rows(0 To missing + 7)
+    rows(0) = MISSING_TITLE & " (" & missing & ")"
+    rows(2) = "ASSEMBLIES (" & missingAssemblies.Count & ")"
+    n = 3
+    If missingAssemblies.Count = 0 Then
+        rows(n) = "(None)": n = n + 1
+    End If
     For Each item In missingAssemblies
-        result = result & fs.GetFileName(CStr(item(0))) & vbCrLf
+        rows(n) = fs.GetFileName(CStr(item(0))): n = n + 1
     Next item
-    result = result & vbCrLf & "PARTS (" & missingParts.Count & ")" & vbCrLf
-    If missingParts.Count = 0 Then result = result & "(None)" & vbCrLf
+    n = n + 1
+    rows(n) = "PARTS (" & missingParts.Count & ")": n = n + 1
+    If missingParts.Count = 0 Then
+        rows(n) = "(None)": n = n + 1
+    End If
     For Each item In missingParts
-        result = result & fs.GetFileName(CStr(item(0))) & vbCrLf
+        rows(n) = fs.GetFileName(CStr(item(0))): n = n + 1
     Next item
-    BuildMissingReport = result
+    ReDim Preserve rows(0 To n)
+    BuildMissingReport = Join(rows, vbCrLf)
 End Function
 
 Private Function BuildBrokenDimensionReport() As String
-    Dim item As Variant, result As String, suffix As String
-    result = "DRAWINGS WITH BROKEN DIMENSIONS (" & brokenDrawingCount & ")" & vbCrLf & vbCrLf
-    If brokenSheets.Count = 0 Then result = result & "(None detected)" & vbCrLf
+    Dim item As Variant, rows() As String, n As Long, suffix As String
+    ReDim rows(0 To brokenSheets.Count + dimensionCheckIssues.Count + 5)
+    rows(0) = BROKEN_TITLE & " (" & brokenDrawingCount & ")"
+    n = 2
+    If brokenSheets.Count = 0 Then
+        rows(n) = "(None detected)": n = n + 1
+    End If
     For Each item In brokenSheets
         suffix = ""
         If Not CBool(item(3)) Then suffix = " (partial scan)"
-        result = result & fs.GetFileName(CStr(item(0))) & " - " & CStr(item(1)) & _
-            " - " & CStr(item(2)) & " broken dimension(s)" & suffix & vbCrLf
+        rows(n) = fs.GetFileName(CStr(item(0))) & " - " & CStr(item(1)) & _
+            " - " & CStr(item(2)) & " broken dimension(s)" & suffix
+        n = n + 1
     Next item
     If dimensionCheckIssues.Count > 0 Then
-        result = result & vbCrLf & "INCOMPLETE DIMENSION CHECKS (" & dimensionIncompleteCount & " drawings)" & vbCrLf
+        n = n + 1
+        rows(n) = "INCOMPLETE DIMENSION CHECKS (" & dimensionIncompleteCount & " drawings)": n = n + 1
         For Each item In dimensionCheckIssues
-            result = result & fs.GetFileName(CStr(item(0))) & " - " & CStr(item(1)) & " - " & CStr(item(2)) & vbCrLf
+            rows(n) = fs.GetFileName(CStr(item(0))) & " - " & CStr(item(1)) & " - " & CStr(item(2))
+            n = n + 1
         Next item
     End If
-    BuildBrokenDimensionReport = result
+    ReDim Preserve rows(0 To n)
+    BuildBrokenDimensionReport = Join(rows, vbCrLf)
 End Function
 
 Private Sub ShowCompletionReport(ByVal summary As String, ByVal missingReport As String, ByVal brokenReport As String)
     Dim tpl(0 To 11) As Integer, result As LongPtr
     On Error GoTo Fallback
-    ' DLGTEMPLATE: modal centered dialog, caption and system menu.
-    tpl(0) = &H801: tpl(1) = &H80C8: tpl(7) = 460: tpl(8) = 260
+    tpl(0) = &H801: tpl(1) = &H80C8: tpl(7) = 460: tpl(8) = 300
     missingClipboardText = missingReport
     brokenClipboardText = brokenReport
     reportDisplayText = summary & vbCrLf & vbCrLf & SUPPORT_NOTE
     If Len(missingReport) > 0 Then reportDisplayText = reportDisplayText & vbCrLf & vbCrLf & missingReport
     If Len(brokenReport) > 0 Then reportDisplayText = reportDisplayText & vbCrLf & vbCrLf & brokenReport
+    richModule = LoadLibraryExW(StrPtr("Msftedit.dll"), 0, LOAD_LIBRARY_SEARCH_SYSTEM32)
     result = DialogBoxIndirectParamW(0, tpl(0), GetActiveWindow(), AddressOf CompletionDialogProc, 0)
-    If result = 1 Then Exit Sub
 Fallback:
-    ' The log also contains the complete grouped list if the native dialog is unavailable.
     On Error Resume Next
-    MsgBox summary & vbCrLf & vbCrLf & "The full drawing and dimension reports are in the export log." & vbCrLf & SUPPORT_NOTE, vbInformation, "PDF and DXF Export"
-    If Len(reportPath) > 0 Then Shell "notepad.exe " & Chr$(34) & reportPath & Chr$(34), vbNormalFocus
+    If richModule <> 0 Then FreeLibrary richModule
+    richModule = 0
+    If result <> 1 Then
+        MsgBox summary & vbCrLf & vbCrLf & SUPPORT_NOTE, vbInformation, "PDF and DXF Export"
+        If Len(reportPath) > 0 Then Shell "notepad.exe " & Chr$(34) & reportPath & Chr$(34), vbNormalFocus
+    End If
+    reportDisplayText = "": missingClipboardText = "": brokenClipboardText = ""
 End Sub
+
+Private Sub HighlightReportTitle(ByVal editor As LongPtr, ByVal body As String, ByVal heading As String)
+    ' CHARFORMATW (92 bytes), with only the bold and text-color fields enabled.
+    Dim fmt(0 To 22) As Long, pos As Long, afterHeading As String
+    fmt(0) = 92: fmt(1) = CFM_COLOR Or CFM_BOLD
+    fmt(2) = CFE_BOLD: fmt(5) = RGB(200, 0, 0)
+    pos = InStr(1, body, heading, vbBinaryCompare)
+    Do While pos > 0
+        afterHeading = Mid$(body, pos + Len(heading), 2)
+        If pos = 1 Or InStrRev(body, vbCr, pos) = pos - 1 Then
+            If afterHeading = ": " Or afterHeading = " (" Then
+                SendMessageW editor, EM_SETSEL, pos - 1, pos - 1 + Len(heading)
+                SendMessageW editor, EM_SETCHARFORMAT, SCF_SELECTION, VarPtr(fmt(0))
+            End If
+        End If
+        pos = InStr(pos + Len(heading), body, heading, vbBinaryCompare)
+    Loop
+End Sub
+
+Private Function CreateReportText(ByVal h As LongPtr, ByVal cx As Long, ByVal cy As Long) As LongPtr
+    Dim editor As LongPtr, body As String
+    If richModule <> 0 Then
+        editor = CreateWindowExW(&H200, StrPtr("RICHEDIT50W"), 0, &H50210044, 8, 8, cx, cy, h, 10, 0, 0)
+    End If
+    If editor = 0 Then
+        CreateReportText = CreateWindowExW(&H200, StrPtr("EDIT"), StrPtr(reportDisplayText), &H50210844, 8, 8, cx, cy, h, 10, 0, 0)
+        Exit Function
+    End If
+    ' Rich Edit indexes paragraph breaks as a single carriage return.
+    body = Replace(reportDisplayText, vbCrLf, vbCr)
+    SendMessageW editor, EM_EXLIMITTEXT, 0, Len(body) + 1
+    If SetWindowTextW(editor, StrPtr(body)) = 0 Then Exit Function
+    HighlightReportTitle editor, body, MISSING_TITLE
+    HighlightReportTitle editor, body, BROKEN_TITLE
+    SendMessageW editor, EM_SETSEL, 0, 0
+    SendMessageW editor, EM_SCROLLCARET, 0, 0
+    If SendMessageW(editor, EM_SETREADONLY, 1, 0) = 0 Then Exit Function
+    CreateReportText = editor
+End Function
 
 Public Function CompletionDialogProc(ByVal h As LongPtr, ByVal msg As Long, ByVal wp As LongPtr, ByVal lp As LongPtr) As LongPtr
     Dim bounds(0 To 3) As Long, child As LongPtr, buttonId As Long
     On Error GoTo Unavailable
     Select Case msg
-        Case &H110
+        Case WM_INITDIALOG
             SetWindowTextW h, StrPtr("PDF and DXF Export - Completion Report")
             If GetClientRect(h, bounds(0)) = 0 Then GoTo Unavailable
-            child = CreateWindowExW(&H200, StrPtr("EDIT"), StrPtr(reportDisplayText), &H50210844, 8, 8, bounds(2) - 16, bounds(3) - 52, h, 10, 0, 0)
+            child = CreateReportText(h, bounds(2) - 16, bounds(3) - 52)
             If child = 0 Then GoTo Unavailable
             If Len(missingClipboardText) > 0 Then
                 child = CreateWindowExW(0, StrPtr("BUTTON"), StrPtr("Copy missing list"), &H50010000, 8, bounds(3) - 38, 160, 30, h, 20, 0, 0)
@@ -1174,10 +1351,10 @@ Public Function CompletionDialogProc(ByVal h As LongPtr, ByVal msg As Long, ByVa
             child = CreateWindowExW(0, StrPtr("BUTTON"), StrPtr("OK"), &H50010001, bounds(2) - 98, bounds(3) - 38, 90, 30, h, 1, 0, 0)
             If child = 0 Then GoTo Unavailable
             CompletionDialogProc = 1
-        Case &H10
+        Case WM_CLOSE
             EndDialog h, 1
             CompletionDialogProc = 1
-        Case &H111
+        Case WM_COMMAND
             buttonId = CLng(wp And &HFFFF&)
             If buttonId = 1 Or buttonId = 2 Then
                 EndDialog h, 1
