@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.7-beta (2026-12-21)
+
+- Add elapsed time from folder confirmation through cleanup to the report and log, and format both issue headings in bold red with Windows Rich Edit. Keep both clipboard actions and plain-text fallback.
+- Share the drawing view array between weld-symbol and quality checks. Reuse occurrence metadata, retain per-occurrence parent BOM validation, and make the second diagnostic lookup optional (LOG_OUTER_BOM).
+- Skip unnecessary DXF setting writes, check restoration, log activation warnings, and isolate mid-run logging problems from export results. Restrict staging cleanup to a newly created, empty directory.
+- Build issue lists with joined arrays and poll for cancellation during long annotation scans.
+- SOLIDWORKS VBA compilation, runtime comparisons and performance measurements are pending.
+
 ## 0.2.6-beta (2026-12-18)
 
 - Automatically check display dimensions for dangling geometry on every activated sheet and view before export. List affected drawings, sheets and counts with a dedicated clipboard button; log incomplete checks without blocking PDF/DXF exports.
