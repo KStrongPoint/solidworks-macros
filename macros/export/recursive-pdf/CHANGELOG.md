@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.8-beta (2026-12-21)
+
+- Retain existing PDF structure checks and add up to three one-second retries after initial failure on staged PDF validation or transient publication errors. Revalidate before each move. Do not retry SOLIDWORKS SaveAs or overwrite target files.
+- Log precise validation and publication failures, retry attempts and recovered PDFs. Preserve the staging directory after a final PDF failure.
+- Network Test 09 on 0.2.7-beta: 243 PDFs, 245 DXFs, two PDF validation failures, zero permission-denied errors. SOLIDWORKS compilation and runtime testing of 0.2.8-beta pending.
+
 ## 0.2.7-beta (2026-12-21)
 
 - Add elapsed time from folder confirmation through cleanup to the report and log, and format both issue headings in bold red with Windows Rich Edit. Keep both clipboard actions and plain-text fallback.
