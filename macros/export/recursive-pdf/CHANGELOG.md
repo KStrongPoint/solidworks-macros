@@ -5,7 +5,9 @@
 - Apply the existing bold red completion-report formatting to the Failures summary label, including zero failures.
 - Preserve the export, validation, retry, staging, overwrite protection and clipboard behavior from 0.2.9-beta.
 - Network Tests 11 and 12 on 0.2.9-beta verified 52 and 490 exports respectively, with zero final failures or warnings; Test 12 recovered three initially missing PDFs.
-- Final candidate validation, including deliberate failure reporting and the Copy failed list action, is in progress. Release publication is pending.
+- Reported v1.0.0 candidate validation: 26 PDFs, 26 DXFs, zero failures, zero warnings and four missing drawings on a clean run. An injected export failure was reported and copied; the Failures label appeared red at both zero and one.
+- An exported v1.0.0 module matched the release-branch source under a normalized comparison ignoring whitespace, case and the VBA-generated module attribute. Byte identity and mapping to the saved candidate have not been established.
+- Publication remains on hold pending confirmation of the saved candidate's source mapping. Local deployment is separate.
 
 ## 0.2.9-beta (2026-12-22)
 

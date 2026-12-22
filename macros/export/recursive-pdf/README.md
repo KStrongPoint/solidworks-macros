@@ -1,6 +1,6 @@
 # Recursive PDF and DXF Export
 
-Version 1.0.0 release candidate (2026-12-22). SOLIDWORKS VBA7 (64-bit). Publication is pending validation.
+Version 1.0.0 release candidate (2026-12-22). SOLIDWORKS VBA7 (64-bit). Reported runtime validation completed; publication is pending confirmation of the saved candidate's source mapping.
 
 ## Run
 
@@ -41,7 +41,10 @@ Each output is staged, checked for basic format markers and moved to the destina
 - Network Test 11 on 0.2.9-beta: 26 PDFs and 26 DXFs verified, zero failures or warnings. All 26 dimension checks completed.
 - Network Test 12 on 0.2.9-beta: 245 PDFs and 245 DXFs verified, zero final failures or warnings. Three initially missing staged PDFs were recovered on their second SaveAs attempt. All 245 dimension checks completed, with six broken dimensions reported across four drawings.
 - Earlier beta tests established multi-sheet export counts and filename numbering, promoted assembly and BOM filtering. Test 12 also logged draft-view conversion and native weld-symbol classification.
-- Final 1.0.0 source compilation and report formatting, unresolved-failure handling and clipboard validation are in progress. The checklist below retains additional regression scenarios; successful export counts alone do not verify page contents, DXF scale, source-file integrity, preference restoration, cancellation or collision behavior.
+- Reported v1.0.0 candidate clean run: 26 PDFs and 26 DXFs, zero failures, zero warnings and four missing drawings.
+- A deliberately injected export failure was reported and the failed list was copied. The Failures summary label appeared red with both zero and one failure.
+- An exported v1.0.0 VBA module matched the release-branch source after ignoring whitespace, case and the VBA-generated module attribute. This was a normalized text comparison. Byte identity was not established, and the mapping of that exported module to the saved candidate remains unconfirmed.
+- The checklist below retains additional regression scenarios. Successful export counts alone do not verify page contents, DXF scale, source-file integrity, preference restoration, cancellation or collision behavior.
 - Use only isolated network test destinations and stage within the selected network destination. Do not commit CAD files, exported files or test logs to this repository.
 
 ## Regression test checklist
@@ -74,6 +77,10 @@ Each output is staged, checked for basic format markers and moved to the destina
 - Confirm weld-symbol-only assemblies match the STEP exporter with its optional weld-symbol check enabled, and ordinary parts remain Parts.
 - Check duplicate models, missing drawings, two same-name source files, existing STEP/PDF/DXF files, repeat exports and Esc cancellation. Verify original DXF preferences restored. Inspect representative DXFs against drawing scale and layout.
 
-Release candidate prepared. Version 0.2.9-beta has passed the network tests summarized above. Final 1.0.0 validation and publication remain pending; do not treat this candidate as the published production release.
+## Release status
+
+The candidate has the reported clean-run, failure-report and formatting results above. Publication remains on hold until the saved candidate is confirmed to correspond to the exported module. No executable deployment or byte-for-byte source identity is asserted.
+
+After the candidate mapping is confirmed, record that confirmation and update the release status in this README, the changelog and the repository index. Verify the release-branch diff, merge the candidate into `main`, then create the macro-specific tag `recursive-pdf-v1.0.0` and publish the GitHub release at the verified commit. The repository artifact is `Recursive_PDF_Export.bas`; local SOLIDWORKS macro deployment and cleanup are handled separately. No production executable path is established in this repository.
 
 Please notify Kasey Groen of any issues with this macro.
