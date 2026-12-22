@@ -1,13 +1,13 @@
 # Changelog
 
-## 1.0.0 (2026-12-22) — release candidate
+## 1.0.0 (2026-12-22)
 
 - Apply the existing bold red completion-report formatting to the Failures summary label, including zero failures.
 - Preserve the export, validation, retry, staging, overwrite protection and clipboard behavior from 0.2.9-beta.
 - Network Tests 11 and 12 on 0.2.9-beta verified 52 and 490 exports respectively, with zero final failures or warnings; Test 12 recovered three initially missing PDFs.
 - Reported v1.0.0 candidate validation: 26 PDFs, 26 DXFs, zero failures, zero warnings and four missing drawings on a clean run. An injected export failure was reported and copied; the Failures label appeared red at both zero and one.
-- An exported v1.0.0 module matched the release-branch source under a normalized comparison ignoring whitespace, case and the VBA-generated module attribute. Byte identity and mapping to the saved candidate have not been established.
-- Publication remains on hold pending confirmation of the saved candidate's source mapping. Local deployment is separate.
+- Candidate mapping confirmed by the user: FC /B established byte identity between the saved candidate and its fresh copy. The copy was reopened in SOLIDWORKS Macro Edit and its module exported. FC /W /C comparison with branch source differed only by the VBA-generated Attribute VB_Name line. This establishes normalized source equivalence without asserting byte identity of the exported source.
+- Approved for production release. Local executable deployment remains unverified. Additional regression scenarios are documented in the README.
 
 ## 0.2.9-beta (2026-12-22)
 

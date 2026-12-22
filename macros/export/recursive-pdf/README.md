@@ -1,6 +1,6 @@
 # Recursive PDF and DXF Export
 
-Version 1.0.0 release candidate (2026-12-22). SOLIDWORKS VBA7 (64-bit). Reported runtime validation completed; publication is pending confirmation of the saved candidate's source mapping.
+Version 1.0.0 (2026-12-22). SOLIDWORKS VBA7 (64-bit).
 
 ## Run
 
@@ -43,7 +43,7 @@ Each output is staged, checked for basic format markers and moved to the destina
 - Earlier beta tests established multi-sheet export counts and filename numbering, promoted assembly and BOM filtering. Test 12 also logged draft-view conversion and native weld-symbol classification.
 - Reported v1.0.0 candidate clean run: 26 PDFs and 26 DXFs, zero failures, zero warnings and four missing drawings.
 - A deliberately injected export failure was reported and the failed list was copied. The Failures summary label appeared red with both zero and one failure.
-- An exported v1.0.0 VBA module matched the release-branch source after ignoring whitespace, case and the VBA-generated module attribute. This was a normalized text comparison. Byte identity was not established, and the mapping of that exported module to the saved candidate remains unconfirmed.
+- Candidate mapping confirmed by the user: a fresh copy of the saved candidate was byte-identical to the saved file under FC /B. The copy was reopened in SOLIDWORKS Macro Edit, and its module exported. FC /W /C comparison with the release-branch source found only the VBA-generated Attribute VB_Name line differed. This establishes normalized source equivalence of the mapped candidate; byte-for-byte identity of the exported source is not asserted.
 - The checklist below retains additional regression scenarios. Successful export counts alone do not verify page contents, DXF scale, source-file integrity, preference restoration, cancellation or collision behavior.
 - Use only isolated network test destinations and stage within the selected network destination. Do not commit CAD files, exported files or test logs to this repository.
 
@@ -79,8 +79,6 @@ Each output is staged, checked for basic format markers and moved to the destina
 
 ## Release status
 
-The candidate has the reported clean-run, failure-report and formatting results above. Publication remains on hold until the saved candidate is confirmed to correspond to the exported module. No executable deployment or byte-for-byte source identity is asserted.
-
-After the candidate mapping is confirmed, record that confirmation and update the release status in this README, the changelog and the repository index. Verify the release-branch diff, merge the candidate into `main`, then create the macro-specific tag `recursive-pdf-v1.0.0` and publish the GitHub release at the verified commit. The repository artifact is `Recursive_PDF_Export.bas`; local SOLIDWORKS macro deployment and cleanup are handled separately. No production executable path is established in this repository.
+Version 1.0.0 is approved for release based on the reported validation and confirmed candidate mapping above. Additional regression scenarios remain listed for future verification. The release tag is `recursive-pdf-v1.0.0`. The repository artifact is `Recursive_PDF_Export.bas`; local SOLIDWORKS executable deployment and cleanup are handled separately and remain unverified. No production executable path is established in this repository.
 
 Please notify Kasey Groen of any issues with this macro.
