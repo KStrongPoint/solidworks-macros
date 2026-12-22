@@ -1,6 +1,6 @@
 Option Explicit
 
-' SOLIDWORKS VBA7 (64-bit) | 0.2.8-beta
+' SOLIDWORKS VBA7 (64-bit) | 0.2.9-beta
 ' Export PDF and DXF; never save native CAD documents or modify STEP files.
 Private Declare PtrSafe Function GetForegroundWindow Lib "user32.dll" () As LongPtr
 Private Declare PtrSafe Function GetAsyncKeyState Lib "user32.dll" (ByVal key As Long) As Integer
@@ -38,6 +38,7 @@ Private Declare PtrSafe Function GlobalFree Lib "kernel32" (ByVal mem As LongPtr
 Private Declare PtrSafe Function GetTickCount64 Lib "kernel32" () As LongLong
 Private Declare PtrSafe Sub Sleep Lib "kernel32" (ByVal milliseconds As Long)
 Private Const PDF_RETRIES As Long = 3
+Private Const MAX_PDF_REEXPORTS As Long = 2
 Private Const PDF_RETRY_DELAY_MS As Long = 1000
 Private retainPdfStage As Boolean
 Private Declare PtrSafe Function LoadLibraryExW Lib "kernel32" (ByVal fileNamePtr As LongPtr, ByVal reservedFile As LongPtr, ByVal flags As Long) As LongPtr
@@ -59,6 +60,8 @@ Private Const WM_CLOSE As Long = &H10
 Private Const LOG_OUTER_BOM As Boolean = False
 Private Const MISSING_TITLE As String = "MISSING DRAWINGS"
 Private Const BROKEN_TITLE As String = "DRAWINGS WITH BROKEN DIMENSIONS"
+Private Const FAILED_TITLE As String = "FAILED EXPORTS"
+Private failedExports As Collection, failedClipboardText As String
 Private richModule As LongPtr, logIssue As String
 Private pickerIssue As String
 Private missingParts As Collection, missingAssemblies As Collection
@@ -85,6 +88,7 @@ Public Sub main()
     Dim startedAt As LongLong, elapsed As String, remaining As Long, preflightNote As String
     Dim summaryWarnings As Long, stageCreated As Boolean
     Dim preflightCount As Long, preflightList As String, missingReport As String, brokenReport As String, line As Variant
+    Dim failedReport As String
     On Error GoTo Fatal
     Set report = Nothing: stage = "": reportPath = "": logIssue = ""
     retainPdfStage = False
@@ -92,6 +96,7 @@ Public Sub main()
     suppressed = 0: virtualPartsSkipped = 0: virtualAssembliesSkipped = 0: unsavedSkipped = 0
     toolboxSkipped = 0: excludedSkipped = 0: envelopeSkipped = 0: promotedSkipped = 0: warnings = 0: collisions = 0
     Set missingParts = New Collection: Set missingAssemblies = New Collection
+    Set failedExports = New Collection
     Set brokenSheets = New Collection: Set dimensionCheckIssues = New Collection
     brokenDrawingCount = 0: brokenDimensionCount = 0: dimensionCheckedCount = 0: dimensionIncompleteCount = 0
     cancelRequested = False
@@ -117,7 +122,7 @@ Public Sub main()
     p = fs.BuildPath(destination, "PDF and DXF Export Log - " & Format$(Now, "yyyymmdd_hhnnss") & ".txt")
     reportPath = AvailablePath(p)
     Set report = fs.CreateTextFile(reportPath, False, True)
-    LogLine "START", "Version 0.2.8-beta | " & root.GetPathName & " | destination=" & destination
+    LogLine "START", "Version 0.2.9-beta | " & root.GetPathName & " | destination=" & destination
     If Len(pickerIssue) > 0 Then LogLine "FOLDER PICKER FALLBACK", pickerIssue
     LogLine "OPTIONS", "Weld symbols=always | Broken dimensions=always | High Quality views | PDF=all sheets | DXF=one file per sheet"
     LogLine "SUPPORT", SUPPORT_NOTE
@@ -197,6 +202,12 @@ Finish:
         summary = "PREFLIGHT STOPPED - no exports started. " & preflightCount & " open drawing(s) require closure." & vbCrLf & summary
     End If
     If Len(detail) > 0 Then summary = summary & vbCrLf & detail
+    If failedExports.Count > 0 Then
+        failedReport = BuildFailedReport()
+        For Each line In Split(failedReport, vbCrLf)
+            If Len(CStr(line)) > 0 Then LogLine "FAILED REPORT", CStr(line)
+        Next line
+    End If
     If missing > 0 Then
         missingReport = BuildMissingReport()
         For Each line In Split(missingReport, vbCrLf)
@@ -226,7 +237,7 @@ Finish:
             preflightNote & vbCrLf & SUPPORT_NOTE, _
             vbExclamation, "PDF and DXF Export - Preflight"
     Else
-        ShowCompletionReport summary, missingReport, brokenReport
+        ShowCompletionReport summary, missingReport, brokenReport, failedReport
     End If
 End Sub
 
@@ -553,7 +564,9 @@ Private Sub ExportDrawing(ByVal drawingPath As String, ByVal category As String,
     Dim previousMulti As Long, previousNoMap As Boolean, preferencesCaptured As Boolean
     Dim foundWeld As Boolean, detail As String, viewGroups As Variant
     Dim openedHere As Boolean, title As String, e As Long, w As Long
+    Dim formats As String
     On Error GoTo BadDrawing
+    formats = "PDF + DXF"
     Set doc = app.GetOpenDocumentByName(drawingPath)
     If doc Is Nothing Then
         Set doc = app.OpenDoc6(drawingPath, swDocDRAWING, swOpenDocOptions_Silent Or swOpenDocOptions_ReadOnly, "", e, w)
@@ -602,6 +615,7 @@ Private Sub ExportDrawing(ByVal drawingPath As String, ByVal category As String,
     outputStem = fs.GetBaseName(drawingPath)
     ' ExportData = Nothing exports every sheet, per SOLIDWORKS SaveAs documentation.
     ExportOutput doc, drawingPath, outputFolder, outputStem, "PDF", "all sheets"
+    formats = "DXF"
     If CancelPending() Then GoTo Cleanup
 
     ' Control only the global settings required for single-sheet DXF output.
@@ -625,6 +639,7 @@ BadDrawing:
     detail = "VBA " & Err.Number & ": " & Err.Description
     failed = failed + 1
     On Error Resume Next
+    failedExports.Add drawingPath & " | " & formats & " | " & detail
     LogLine "EXPORT FAILED", drawingPath & " | " & detail
     On Error GoTo 0
 Cleanup:
@@ -831,6 +846,7 @@ Private Sub ExportDxfSheet(ByVal drawing As SldWorks.DrawingDoc, ByVal doc As Sl
 FailedSheet:
     detail = Err.Description
     failed = failed + 1
+    failedExports.Add drawingPath & " | DXF | sheet=" & sheetName & " | " & detail
     LogLine "DXF FAILED", drawingPath & " | sheet=" & sheetName & " | " & detail
 End Sub
 
@@ -839,6 +855,7 @@ Private Sub ExportOutput(ByVal doc As SldWorks.ModelDoc2, ByVal drawingPath As S
     Dim target As String, temp As String, datedStem As String, n As Long, e As Long, w As Long, ok As Boolean
     Dim stagedBytes As String
     Dim detail As String
+    Dim saveAttempt As Long, stagedMissing As Boolean, tempStem As String
     On Error GoTo FailedOutput
     If CancelPending() Then Exit Sub
     datedStem = outputStem & " - " & stamp & sheetSuffix
@@ -851,24 +868,38 @@ Private Sub ExportOutput(ByVal doc As SldWorks.ModelDoc2, ByVal drawingPath As S
         collisions = collisions + 1
         LogLine "NAME CONFLICT", drawingPath & " | " & target
     End If
-    temp = fs.BuildPath(stage, fs.GetTempName & "." & ext)
-    ok = doc.Extension.SaveAs(temp, swSaveAsCurrentVersion, swSaveAsOptions_Silent, Nothing, e, w)
-    LogLine "SAVE " & ext, drawingPath & " | sheet=" & sheetName & " | return=" & CStr(ok) & " | raw=" & CLng(ok) & " | error=" & e & " | warning=" & w
-    If CLng(ok) = 0 Or e <> 0 Then Err.Raise 5, , "SOLIDWORKS " & ext & " export failed."
-    If w <> 0 Then
-        warnings = warnings + 1
-        LogLine "SAVE WARNING", drawingPath & " | " & ext & " | sheet=" & sheetName & " | code=" & w
-    End If
-    If ext = "PDF" Then
-        If Not PublishVerifiedPDF(temp, target, drawingPath, sheetName, stagedBytes, detail) Then
-            retainPdfStage = True
-            If CancelPending() Then
-                LogLine "CANCELLED STAGED", temp
-                Exit Sub
-            End If
-            Err.Raise 5, , detail
+    tempStem = fs.GetTempName
+    For saveAttempt = 1 To MAX_PDF_REEXPORTS + 1
+        If CancelPending() Then Exit Sub
+        If saveAttempt = 1 Then
+            temp = fs.BuildPath(stage, tempStem & "." & ext)
+        Else
+            If fs.FileExists(target) Or fs.FolderExists(target) Then Err.Raise 58, , "Publication blocked: target already exists | target=" & target
+            temp = fs.BuildPath(stage, tempStem & "-" & saveAttempt & "." & ext)
+            LogLine "PDF RE-EXPORT", drawingPath & " | save attempt=" & saveAttempt & " | staging=" & temp
         End If
-    Else
+        If fs.FileExists(temp) Or fs.FolderExists(temp) Then Err.Raise 58, , "Staging name already exists."
+        e = 0: w = 0
+        ok = doc.Extension.SaveAs(temp, swSaveAsCurrentVersion, swSaveAsOptions_Silent, Nothing, e, w)
+        LogLine "SAVE " & ext, drawingPath & " | sheet=" & sheetName & " | return=" & CStr(ok) & " | raw=" & CLng(ok) & " | error=" & e & " | warning=" & w
+        If CLng(ok) = 0 Or e <> 0 Then Err.Raise 5, , "SOLIDWORKS " & ext & " export failed. Return=" & CStr(ok) & " | error=" & e
+        If w <> 0 Then
+            warnings = warnings + 1
+            LogLine "SAVE WARNING", drawingPath & " | " & ext & " | sheet=" & sheetName & " | code=" & w
+        End If
+        If ext <> "PDF" Then Exit For
+        If PublishVerifiedPDF(temp, target, drawingPath, sheetName, stagedBytes, detail, stagedMissing) Then
+            If saveAttempt > 1 Then LogLine "PDF RECOVERED", drawingPath & " | save attempt=" & saveAttempt & " | staging=" & temp
+            Exit For
+        End If
+        If CancelPending() Then
+            retainPdfStage = True
+            LogLine "CANCELLED STAGED", temp
+            Exit Sub
+        End If
+        If Not stagedMissing Or saveAttempt > MAX_PDF_REEXPORTS Then Err.Raise 5, , detail
+    Next saveAttempt
+    If ext <> "PDF" Then
         If Not ValidDXF(temp) Then Err.Raise 5, , "DXF failed basic structure validation."
         If CancelPending() Then
             LogLine "CANCELLED STAGED", temp
@@ -888,6 +919,7 @@ FailedOutput:
     detail = "VBA " & Err.Number & ": " & Err.Description
     If ext = "PDF" And Len(temp) > 0 Then retainPdfStage = True
     failed = failed + 1
+    failedExports.Add drawingPath & " | " & ext & " | sheet=" & sheetName & " | " & detail
     LogLine ext & " FAILED", drawingPath & " | sheet=" & sheetName & " | " & detail & " | staging=" & temp
 End Sub
 
@@ -950,7 +982,7 @@ Done:
 End Function
 
 Private Function PublishVerifiedPDF(ByVal temp As String, ByVal target As String, _
-    ByVal drawingPath As String, ByVal sheetName As String, ByRef stagedBytes As String, ByRef detail As String) As Boolean
+    ByVal drawingPath As String, ByVal sheetName As String, ByRef stagedBytes As String, ByRef detail As String, ByRef stagedMissing As Boolean) As Boolean
     Dim attempt As Long, byteCount As Long, moveError As Long, retryable As Boolean
     Dim context As String
     context = drawingPath & " | sheet=" & sheetName & " | staging=" & temp
@@ -959,7 +991,7 @@ Private Function PublishVerifiedPDF(ByVal temp As String, ByVal target As String
         detail = ""
         byteCount = 0
         retryable = True
-        If ValidPDF(temp, byteCount, detail) Then
+        If ValidPDF(temp, byteCount, detail, stagedMissing) Then
             If CancelPending() Then Exit Function
             moveError = 0
             If MovePDFOnce(temp, target, moveError, detail) Then
@@ -1003,12 +1035,14 @@ MoveFailed:
     detail = "Publication failed: VBA " & errorCode & ": " & Err.Description & " | target=" & target
 End Function
 
-Private Function ValidPDF(ByVal p As String, ByRef byteCount As Long, ByRef detail As String) As Boolean
+Private Function ValidPDF(ByVal p As String, ByRef byteCount As Long, ByRef detail As String, ByRef stagedMissing As Boolean) As Boolean
     Dim f As Integer, tailSize As Long, header As String, tail As String
     Dim opened As Boolean, operation As String, errorCode As Long, errorText As String
     On Error GoTo ReadFailed
+    stagedMissing = False
     operation = "check staged file"
     If Not fs.FileExists(p) Then
+        stagedMissing = True
         detail = "Validation failed: staged PDF not visible"
         Exit Function
     End If
@@ -1316,6 +1350,16 @@ Private Function VTableCall(ByVal instance As LongPtr, ByVal slot As Long, Param
 End Function
 
 
+Private Function BuildFailedReport() As String
+    Dim rows() As String, i As Long
+    ReDim rows(0 To failedExports.Count)
+    rows(0) = FAILED_TITLE & " (" & failedExports.Count & ")"
+    For i = 1 To failedExports.Count
+        rows(i) = failedExports(i)
+    Next i
+    BuildFailedReport = Join(rows, vbCrLf)
+End Function
+
 Private Function BuildMissingReport() As String
     Dim item As Variant, rows() As String, n As Long
     ReDim rows(0 To missing + 7)
@@ -1367,13 +1411,15 @@ Private Function BuildBrokenDimensionReport() As String
     BuildBrokenDimensionReport = Join(rows, vbCrLf)
 End Function
 
-Private Sub ShowCompletionReport(ByVal summary As String, ByVal missingReport As String, ByVal brokenReport As String)
+Private Sub ShowCompletionReport(ByVal summary As String, ByVal missingReport As String, ByVal brokenReport As String, ByVal failedReport As String)
     Dim tpl(0 To 11) As Integer, result As LongPtr
     On Error GoTo Fallback
     tpl(0) = &H801: tpl(1) = &H80C8: tpl(7) = 460: tpl(8) = 300
     missingClipboardText = missingReport
     brokenClipboardText = brokenReport
+    failedClipboardText = failedReport
     reportDisplayText = summary & vbCrLf & vbCrLf & SUPPORT_NOTE
+    If Len(failedReport) > 0 Then reportDisplayText = reportDisplayText & vbCrLf & vbCrLf & failedReport
     If Len(missingReport) > 0 Then reportDisplayText = reportDisplayText & vbCrLf & vbCrLf & missingReport
     If Len(brokenReport) > 0 Then reportDisplayText = reportDisplayText & vbCrLf & vbCrLf & brokenReport
     richModule = LoadLibraryExW(StrPtr("Msftedit.dll"), 0, LOAD_LIBRARY_SEARCH_SYSTEM32)
@@ -1386,7 +1432,7 @@ Fallback:
         MsgBox summary & vbCrLf & vbCrLf & SUPPORT_NOTE, vbInformation, "PDF and DXF Export"
         If Len(reportPath) > 0 Then Shell "notepad.exe " & Chr$(34) & reportPath & Chr$(34), vbNormalFocus
     End If
-    reportDisplayText = "": missingClipboardText = "": brokenClipboardText = ""
+    reportDisplayText = "": missingClipboardText = "": brokenClipboardText = "": failedClipboardText = ""
 End Sub
 
 Private Sub HighlightReportTitle(ByVal editor As LongPtr, ByVal body As String, ByVal heading As String)
@@ -1422,6 +1468,7 @@ Private Function CreateReportText(ByVal h As LongPtr, ByVal cx As Long, ByVal cy
     If SetWindowTextW(editor, StrPtr(body)) = 0 Then Exit Function
     HighlightReportTitle editor, body, MISSING_TITLE
     HighlightReportTitle editor, body, BROKEN_TITLE
+    HighlightReportTitle editor, body, FAILED_TITLE
     SendMessageW editor, EM_SETSEL, 0, 0
     SendMessageW editor, EM_SCROLLCARET, 0, 0
     If SendMessageW(editor, EM_SETREADONLY, 1, 0) = 0 Then Exit Function
@@ -1443,6 +1490,10 @@ Public Function CompletionDialogProc(ByVal h As LongPtr, ByVal msg As Long, ByVa
             End If
             If Len(brokenClipboardText) > 0 Then
                 child = CreateWindowExW(0, StrPtr("BUTTON"), StrPtr("Copy broken dimensions"), &H50010000, 176, bounds(3) - 38, 190, 30, h, 21, 0, 0)
+                If child = 0 Then GoTo Unavailable
+            End If
+            If Len(failedClipboardText) > 0 Then
+                child = CreateWindowExW(0, StrPtr("BUTTON"), StrPtr("Copy failed list"), &H50010000, 374, bounds(3) - 38, 160, 30, h, 22, 0, 0)
                 If child = 0 Then GoTo Unavailable
             End If
             child = CreateWindowExW(0, StrPtr("BUTTON"), StrPtr("OK"), &H50010001, bounds(2) - 98, bounds(3) - 38, 90, 30, h, 1, 0, 0)
@@ -1467,6 +1518,14 @@ Public Function CompletionDialogProc(ByVal h As LongPtr, ByVal msg As Long, ByVa
             ElseIf buttonId = 21 Then
                 child = GetDlgItem(h, 21)
                 If CopyUnicodeText(h, brokenClipboardText) Then
+                    SetWindowTextW child, StrPtr("Copied")
+                Else
+                    SetWindowTextW child, StrPtr("Copy failed - retry")
+                End If
+                CompletionDialogProc = 1
+            ElseIf buttonId = 22 Then
+                child = GetDlgItem(h, 22)
+                If CopyUnicodeText(h, failedClipboardText) Then
                     SetWindowTextW child, StrPtr("Copied")
                 Else
                     SetWindowTextW child, StrPtr("Copy failed - retry")

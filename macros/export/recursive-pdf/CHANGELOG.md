@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.9-beta (2026-12-22)
+
+- Retry missing staged PDFs with up to two additional SOLIDWORKS saves using distinct staging names. Retain existing validation delays, publication checks and overwrite protection.
+- Add a bold red FAILED EXPORTS heading and Copy failed list for unresolved drawing and output failures. Include format, sheet where applicable and reason.
+- SOLIDWORKS compilation and network testing pending.
+
 ## 0.2.8-beta (2026-12-21)
 
 - Retain existing PDF structure checks and add up to three one-second retries after initial failure on staged PDF validation or transient publication errors. Revalidate before each move. Do not retry SOLIDWORKS SaveAs or overwrite target files.
