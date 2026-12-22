@@ -1,6 +1,6 @@
 # Recursive PDF and DXF Export
 
-Test release 0.2.9-beta (2026-12-22). SOLIDWORKS VBA7 (64-bit).
+Version 1.0.0 release candidate (2026-12-22). SOLIDWORKS VBA7 (64-bit). Publication is pending validation.
 
 ## Run
 
@@ -9,7 +9,7 @@ Test release 0.2.9-beta (2026-12-22). SOLIDWORKS VBA7 (64-bit).
 3. Preflight checks all already-open drawings in the export queue. If any require closure, the macro stops before exporting or creating category folders and lists the drawings to close. Close them manually and rerun. Full paths and reasons are in the log.
 4. Review the completion summary and PDF and DXF Export Log. **FAILED EXPORTS** lists unresolved drawing paths, formats, DXF sheets where applicable and reasons. Use **Copy failed list** to copy just that section. The overall failure count also includes errors outside drawing export. If eligible models lack matching drawings, the completion window lists assemblies and parts separately and offers Copy missing list. The complete list and expected drawing paths are in the log. Drawings with dangling dimensions are listed by sheet and count, with a separate Copy broken dimensions button. Incomplete scans are listed separately; review these before releasing drawings. If the dialog cannot open, the macro opens the text log instead. Press Esc while SOLIDWORKS is foregrounded to stop at a safe boundary.
 
-The completion window and log show elapsed time from folder confirmation through cleanup, including preflight. MISSING DRAWINGS and DRAWINGS WITH BROKEN DIMENSIONS appear in bold red, including zero-count summary labels. The report uses the Windows Rich Edit control, with a plain-text fallback. If an open log stops accepting writes, the macro continues and flags the incomplete log at completion. Initial log creation remains required.
+The completion window and log show elapsed time from folder confirmation through cleanup, including preflight. MISSING DRAWINGS, DRAWINGS WITH BROKEN DIMENSIONS and Failures appear in bold red, including zero-count summary labels. The FAILED EXPORTS section heading is also bold red when unresolved export failures are present. The report uses the Windows Rich Edit control, with a plain-text fallback. If an open log stops accepting writes, the macro continues and flags the incomplete log at completion. Initial log creation remains required.
 
 ## Scope and quality
 
@@ -36,7 +36,15 @@ Multi-sheet example: one `PHND-081407 - 20261218.PDF`, with `PHND-081407 - 20261
 
 Each output is staged, checked for basic format markers and moved to the destination without overwriting. PDFs use the same minimum size, header and EOF checks as before. If a staged PDF fails validation or encounters a transient publication I/O error, the macro rechecks it after one second, up to three retries after the initial attempt. Only if the staged PDF is still missing after those checks does the macro repeat SaveAs, up to twice with fresh filenames in the same staging folder. Each new PDF gets the full validation cycle. SaveAs errors, existing invalid PDFs and target collisions do not trigger a fresh export. Each failed attempt identifies the operation, specific validation failure or I/O error, and staging path. Recovered PDFs are logged as PDF RECOVERED and counted only after publication. The staging directory is retained after a PDF failure even if no file is visible at cleanup. PDFs and DXFs are validated and published independently; a failure in one format does not prevent attempting the other. A cancellation or error can leave partial results and staged recovery files. The macro does not display interactive prompts during the export loop; it presents a preflight notice only when blocked, or a single completion summary otherwise. Silent SOLIDWORKS calls reduce native dialogs, but unexpected host dialogs remain a runtime-test item. Structural checks do not verify geometric accuracy, PDF page count, or DXF scale. Check warnings before releasing files.
 
-## Beta test checklist
+## Validation evidence and remaining checks
+
+- Network Test 11 on 0.2.9-beta: 26 PDFs and 26 DXFs verified, zero failures or warnings. All 26 dimension checks completed.
+- Network Test 12 on 0.2.9-beta: 245 PDFs and 245 DXFs verified, zero final failures or warnings. Three initially missing staged PDFs were recovered on their second SaveAs attempt. All 245 dimension checks completed, with six broken dimensions reported across four drawings.
+- Earlier beta tests established multi-sheet export counts and filename numbering, promoted assembly and BOM filtering. Test 12 also logged draft-view conversion and native weld-symbol classification.
+- Final 1.0.0 source compilation and report formatting, unresolved-failure handling and clipboard validation are in progress. The checklist below retains additional regression scenarios; successful export counts alone do not verify page contents, DXF scale, source-file integrity, preference restoration, cancellation or collision behavior.
+- Use only isolated network test destinations and stage within the selected network destination. Do not commit CAD files, exported files or test logs to this repository.
+
+## Regression test checklist
 
 - On a test share, simulate a missing staged PDF on the first save, then on the first two saves. Check PDF RE-EXPORT entries, distinct staging paths, one published PDF and no failed entry on recovery. With all three saves missing, expect one failed PDF entry and continued DXF processing.
 - Check that a corrupt but visible PDF, a collision, a SaveAs error and cancellation do not trigger additional saves. Verify the failed list includes a failed DXF sheet and excludes recovered outputs. Confirm the button is absent on clean runs.
@@ -66,6 +74,6 @@ Each output is staged, checked for basic format markers and moved to the destina
 - Confirm weld-symbol-only assemblies match the STEP exporter with its optional weld-symbol check enabled, and ordinary parts remain Parts.
 - Check duplicate models, missing drawings, two same-name source files, existing STEP/PDF/DXF files, repeat exports and Esc cancellation. Verify original DXF preferences restored. Inspect representative DXFs against drawing scale and layout.
 
-Static source/API review only. SOLIDWORKS compilation and runtime tests of this release are pending. Not approved for production use.
+Release candidate prepared. Version 0.2.9-beta has passed the network tests summarized above. Final 1.0.0 validation and publication remain pending; do not treat this candidate as the published production release.
 
 Please notify Kasey Groen of any issues with this macro.

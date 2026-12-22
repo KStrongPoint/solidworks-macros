@@ -1,6 +1,6 @@
 Option Explicit
 
-' SOLIDWORKS VBA7 (64-bit) | 0.2.9-beta
+' SOLIDWORKS VBA7 (64-bit) | 1.0.0
 ' Export PDF and DXF; never save native CAD documents or modify STEP files.
 Private Declare PtrSafe Function GetForegroundWindow Lib "user32.dll" () As LongPtr
 Private Declare PtrSafe Function GetAsyncKeyState Lib "user32.dll" (ByVal key As Long) As Integer
@@ -122,7 +122,7 @@ Public Sub main()
     p = fs.BuildPath(destination, "PDF and DXF Export Log - " & Format$(Now, "yyyymmdd_hhnnss") & ".txt")
     reportPath = AvailablePath(p)
     Set report = fs.CreateTextFile(reportPath, False, True)
-    LogLine "START", "Version 0.2.9-beta | " & root.GetPathName & " | destination=" & destination
+    LogLine "START", "Version 1.0.0 | " & root.GetPathName & " | destination=" & destination
     If Len(pickerIssue) > 0 Then LogLine "FOLDER PICKER FALLBACK", pickerIssue
     LogLine "OPTIONS", "Weld symbols=always | Broken dimensions=always | High Quality views | PDF=all sheets | DXF=one file per sheet"
     LogLine "SUPPORT", SUPPORT_NOTE
@@ -1469,6 +1469,7 @@ Private Function CreateReportText(ByVal h As LongPtr, ByVal cx As Long, ByVal cy
     HighlightReportTitle editor, body, MISSING_TITLE
     HighlightReportTitle editor, body, BROKEN_TITLE
     HighlightReportTitle editor, body, FAILED_TITLE
+    HighlightReportTitle editor, body, "Failures"
     SendMessageW editor, EM_SETSEL, 0, 0
     SendMessageW editor, EM_SCROLLCARET, 0, 0
     If SendMessageW(editor, EM_SETREADONLY, 1, 0) = 0 Then Exit Function

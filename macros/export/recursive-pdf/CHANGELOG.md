@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.0 (2026-12-22) — release candidate
+
+- Apply the existing bold red completion-report formatting to the Failures summary label, including zero failures.
+- Preserve the export, validation, retry, staging, overwrite protection and clipboard behavior from 0.2.9-beta.
+- Network Tests 11 and 12 on 0.2.9-beta verified 52 and 490 exports respectively, with zero final failures or warnings; Test 12 recovered three initially missing PDFs.
+- Final candidate validation, including deliberate failure reporting and the Copy failed list action, is in progress. Release publication is pending.
+
 ## 0.2.9-beta (2026-12-22)
 
 - Retry missing staged PDFs with up to two additional SOLIDWORKS saves using distinct staging names. Retain existing validation delays, publication checks and overwrite protection.
